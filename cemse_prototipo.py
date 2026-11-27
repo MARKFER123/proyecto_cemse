@@ -1,6 +1,6 @@
 """CEMSE: prototipo local Tkinter + MariaDB, en un solo archivo.
-Primera cuenta: py logeo_cemse.py --crear-admin
-Uso habitual: py logeo_cemse.py
+Primera cuenta: py cemse_prototipo.py --crear-admin
+Uso habitual: py cemse_prototipo.py
 Usa PyMySQL, las diez tablas existentes y contraseñas PBKDF2.
 No crea datos de ejemplo. No es una arquitectura de seguridad de producción.
 """
@@ -363,18 +363,55 @@ class BaseDatos:
     def _permitida(tabla):
         if tabla not in SCHEMAS: raise ValueError('Tabla no permitida.')
 
+    @staticmethod
+    def _coincide_busqueda(campos):
+        """Busca texto literal, sin distinguir mayúsculas ni tildes, en los campos indicados."""
+        return ("LOCATE(CONVERT(%s USING utf8mb4) COLLATE utf8mb4_unicode_ci, CONVERT(CONCAT_WS(' ', " + ', '.join(campos) +
+                ") USING utf8mb4) COLLATE utf8mb4_unicode_ci) > 0")
+
     def registros(self, tabla, texto='', limite=600):
         self._permitida(tabla)
         esquema = SCHEMAS[tabla]
         keys = [esquema['pk']] + list(esquema['fields'])
-        sql = f'SELECT {", ".join("`"+k+"`" for k in keys)} FROM `{tabla}`'
+        sql = 'SELECT ' + ', '.join(f'r.`{k}`' for k in keys) + f' FROM `{tabla}` r'
         args = []
+        texto = ' '.join(texto.split())
         if texto:
-            campos = [k for k,d in esquema['fields'].items() if d['type'] in ('name','text','ci','email')]
-            if campos:
-                sql += ' WHERE (' + ' OR '.join(f'`{k}` LIKE %s' for k in campos) + ')'
-                args.extend([f'%{texto}%'] * len(campos))
-        sql += f' ORDER BY `{esquema["pk"]}` DESC LIMIT %s'
+            # Las FK se buscan por sus nombres visibles, no por sus números internos.
+            campos = [f'r.`{k}`' for k,d in esquema['fields'].items() if d['type'] != 'fk']
+            nombre = lambda alias: f"CONCAT_WS(' ', {alias}.nombres, {alias}.apellido_paterno, {alias}.apellido_materno)"
+            if tabla == 'participantes':
+                campos.append(nombre('r'))
+            elif tabla == 'talleres':
+                sql += ' LEFT JOIN encargados e ON e.id_encargado=r.id_encargado'
+                campos.append(nombre('e'))
+            elif tabla == 'sesiones':
+                sql += (' LEFT JOIN talleres t ON t.id_taller=r.id_taller'
+                        ' LEFT JOIN pasantes p ON p.id_pasante=r.id_pasante')
+                campos += ['t.nombre', nombre('p')]
+            elif tabla == 'inscripciones':
+                sql += (' LEFT JOIN participantes p ON p.id_participante=r.id_participante'
+                        ' LEFT JOIN talleres t ON t.id_taller=r.id_taller')
+                campos += [nombre('p'), 't.nombre', 't.fecha_inicio', 't.fecha_fin']
+            elif tabla == 'asistencias':
+                sql += (' LEFT JOIN inscripciones i ON i.id_inscripcion=r.id_inscripcion'
+                        ' LEFT JOIN participantes p ON p.id_participante=i.id_participante'
+                        ' LEFT JOIN talleres t ON t.id_taller=i.id_taller'
+                        ' LEFT JOIN sesiones s ON s.id_sesion=r.id_sesion'
+                        ' LEFT JOIN talleres ts ON ts.id_taller=s.id_taller'
+                        ' LEFT JOIN pasantes pa ON pa.id_pasante=s.id_pasante')
+                campos += [nombre('p'), 't.nombre', 'ts.nombre', 's.fecha',
+                           's.hora_inicio', 's.hora_fin', 's.modalidad', 's.lugar', nombre('pa')]
+            elif tabla == 'pasantes':
+                sql += ' LEFT JOIN instituciones inst ON inst.id_institucion=r.id_institucion'
+                campos += [nombre('r'), 'inst.nombre', 'inst.sigla']
+            elif tabla == 'encargados':
+                campos.append(nombre('r'))
+            # Cada palabra debe encontrarse; pueden pertenecer a diferentes columnas.
+            condicion = self._coincide_busqueda(campos)
+            args = texto.split()
+            sql += ' WHERE ' + ' AND '.join([condicion] * len(args))
+        sql += f' ORDER BY r.`{esquema["pk"]}` DESC LIMIT %s'
         args.append(int(limite))
         return self.consulta(sql, tuple(args))
 
@@ -422,18 +459,18 @@ class BaseDatos:
         activos = "t.estado<>'CANCELADO'" + (" AND s.estado<>'CANCELADA'" if es_pasante else '')
         sql = 'SELECT p.*' + union
         args = []
-        if texto.strip():
-            patron = '%' + texto.strip() + '%'
-            campos = ["CONCAT_WS(' ',p.nombres,p.apellido_paterno,p.apellido_materno)",
-                      'p.nombres', 'p.apellido_paterno', 'p.apellido_materno', 'p.ci', 'p.telefono']
+        palabras = texto.split()
+        if palabras:
+            campos = [f'p.`{k}`' for k,d in SCHEMAS[tabla]['fields'].items() if d['type'] != 'fk']
+            campos.append("CONCAT_WS(' ',p.nombres,p.apellido_paterno,p.apellido_materno)")
             if es_pasante:
-                campos += ['inst.nombre', 'inst.sigla', 'p.estado']
-            else:
-                campos += ['p.cargo', 'p.correo']
-            condiciones = [campo + ' LIKE %s' for campo in campos]
-            condiciones.append(f'EXISTS (SELECT 1 FROM {origen} WHERE {vinculo}=p.`{pk}` AND {activos} AND t.nombre LIKE %s)')
-            sql += ' WHERE (' + ' OR '.join(condiciones) + ')'
-            args = [patron] * len(condiciones)
+                campos += ['inst.nombre', 'inst.sigla']
+            condicion = self._coincide_busqueda(campos)
+            taller_condicion = self._coincide_busqueda(['t.nombre'])
+            por_palabra = (f'({condicion} OR EXISTS (SELECT 1 FROM {origen} '
+                           f'WHERE {vinculo}=p.`{pk}` AND {activos} AND {taller_condicion}))')
+            sql += ' WHERE ' + ' AND '.join([por_palabra] * len(palabras))
+            args = [palabra for palabra in palabras for _ in range(2)]
         sql += f' ORDER BY p.`{pk}` DESC LIMIT %s'
         args.append(int(limite))
         filas = self.consulta(sql, tuple(args))
@@ -486,7 +523,20 @@ class BaseDatos:
     def eliminar(self, tabla, identidad):
         self._permitida(tabla)
         pk = SCHEMAS[tabla]['pk']
-        self.ejecutar(f'DELETE FROM `{tabla}` WHERE `{pk}`=%s', (identidad,))
+        if not self.conn: raise RuntimeError('No existe conexión a MariaDB.')
+        self.conn.ping(reconnect=True)
+        try:
+            with self.conn.cursor() as cur:
+                cur.execute(f'DELETE FROM `{tabla}` WHERE `{pk}`=%s', (identidad,))
+                afectados=cur.rowcount
+            if afectados != 1:
+                raise ValueError('El registro ya no existe. Actualiza el listado.')
+            self.conn.commit()
+        except Exception as e:
+            self.conn.rollback()
+            if getattr(e,'args',()) and e.args[0] in (1451,1217):
+                raise ValueError('No se puede eliminar: existen registros relacionados (por ejemplo, cuentas, inscripciones o sesiones). Revisa esos vínculos o corrige el registro mediante Editar. No se borró ningún dato.') from None
+            raise
 
     def referencias(self, tabla, identidades=None):
         """Etiquetas legibles; el valor almacenado sigue siendo la clave primaria.
@@ -1823,11 +1873,37 @@ class CEMSEApp(tk.Tk):
         l(row,'Buscar',10,True,bg=C['bg']).pack(side='left',padx=(0,12))
         self.search_var=tk.StringVar()
         entry=tk.Entry(row,textvariable=self.search_var,relief='flat',bg=C['surface'],fg=C['ink'],
-                        font=('Segoe UI',11),highlightthickness=1,highlightbackground=C['line'],width=35)
-        entry.pack(side='left',ipady=10)
-        boton(row,'Buscar',lambda:self._cargar_tabla(tabla),quiet=True).pack(side='left',padx=8)
-        boton(row,'Actualizar',lambda:self._cargar_tabla(tabla),quiet=True).pack(side='left')
-        entry.bind('<Return>',lambda e:self._cargar_tabla(tabla))
+                        font=('Segoe UI',11),highlightthickness=1,highlightbackground=C['line'],width=24)
+        entry.pack(side='left',ipady=7)
+        # Búsqueda automática con una breve espera, además de Buscar y Enter.
+        pendiente=[None]
+        def cancelar_busqueda():
+            if pendiente[0] is not None:
+                entry.after_cancel(pendiente[0]);pendiente[0]=None
+        def buscar():
+            cancelar_busqueda()
+            if entry.winfo_exists() and self.pagina==tabla:
+                self._cargar_tabla(tabla)
+        def programar(*_):
+            cancelar_busqueda()
+            pendiente[0]=entry.after(350,buscar)
+        self.search_var.trace_add('write',programar)
+        entry.bind('<Destroy>',lambda e:cancelar_busqueda(),add='+')
+        boton(row,'Buscar',buscar,quiet=True,padx=12).pack(side='left',padx=6)
+        boton(row,'Actualizar',buscar,quiet=True,padx=12).pack(side='left')
+        boton(row,'Limpiar',lambda:(self.search_var.set(''),buscar()),quiet=True,padx=12).pack(side='left',padx=(6,0))
+        entry.bind('<Return>',lambda e:buscar())
+        self.search_status=l(body,'',10,fg=C['sub'],bg=C['bg'])
+        self.search_status.pack(anchor='w',pady=(0,6))
+        ayudas={
+            'sesiones':'Busca por taller, pasante, fecha, modalidad o lugar.',
+            'inscripciones':'Busca por participante, taller o estado.',
+            'asistencias':'Busca por participante, taller, fecha, pasante o estado.',
+            'participantes':'Busca por nombre, apellidos, carnet, teléfono o estado.',
+            'instituciones':'Busca por nombre o sigla.',
+        }
+        if tabla in ayudas:
+            l(body,ayudas[tabla],9,fg=C['sub'],bg=C['bg']).pack(anchor='w',pady=(0,6))
         if tabla in ('pasantes','encargados'):
             ayuda='Busca por nombre, institución o taller.' if tabla=='pasantes' else 'Busca por nombre, cargo o taller.'
             l(body,ayuda,10,fg=C['sub'],bg=C['bg']).pack(anchor='w',pady=(0,8))
@@ -1836,33 +1912,35 @@ class CEMSEApp(tk.Tk):
               10,fg=C['sub'],bg=C['bg'],wraplength=660,justify='left').pack(anchor='w',pady=(0,4))
             l(body,'Cerrado: taller finalizado o cancelado. Desliza la tabla para ver encargado y fechas.',
               9,fg=C['sub'],bg=C['bg'],wraplength=660,justify='left').pack(anchor='w',pady=(0,8))
+        actions=tk.Frame(body,bg=C['bg'])
+        actions.pack(fill='x',pady=(0,12))
+        boton(actions,'✎ Editar',lambda:self._editar(tabla),color='royal',padx=12).pack(side='left',padx=(0,8))
+        boton(actions,'Eliminar seleccionado',lambda:self._eliminar(tabla),color='red',padx=12).pack(side='left',padx=(0,8))
+        if tabla in ('pasantes','encargados'):
+            boton(actions,'Ver sesiones y horarios',lambda:self._ver_horarios_personal(tabla),quiet=True,padx=12).pack(side='left')
         rows=caja(body,10,10)
         rows.pack(fill='both',expand=True)
         cols=VISIBLE[tabla]
         self.grid_tabla=self._tree(rows,cols,tabla,13)
         self.grid_tabla.bind('<Double-1>',lambda e:self._editar(tabla))
-        actions=tk.Frame(body,bg=C['bg'])
-        actions.pack(fill='x',pady=15)
-        boton(actions,'✎  Editar seleccionado',lambda:self._editar(tabla),color='royal').pack(side='left',padx=(0,8))
-        if tabla in ('pasantes','encargados'):
-            boton(actions,'Ver sesiones y horarios',lambda:self._ver_horarios_personal(tabla),quiet=True,padx=12).pack(side='left',padx=(0,8))
-        if tabla != 'asistencias':
-            boton(actions,'Eliminar seleccionado',lambda:self._eliminar(tabla),color='red').pack(side='left',padx=8)
-        else:
-            l(actions,'Las asistencias se corrigen; no se eliminan desde la aplicación.',9,fg=C['sub'],bg=C['bg']).pack(side='left',padx=11)
-        self.table_count=l(actions,'',9,fg=C['sub'],bg=C['bg'])
-        self.table_count.pack(side='right')
+        self.table_count=l(body,'',9,fg=C['sub'],bg=C['bg'])
+        self.table_count.pack(anchor='e',pady=(8,0))
+        self._cargar_tabla(tabla)
+
+    def _limpiar_busqueda(self,tabla):
+        self.search_var.set('')
         self._cargar_tabla(tabla)
 
     def _cargar_tabla(self,tabla):
         etiquetas={}
+        error=False
         try:
             if tabla == 'talleres' and self.conectado:
                 self._registros=self.db.registros_talleres(self.search_var.get())
             else:
                 self._registros=self._datos(tabla,self.search_var.get())
             if self.conectado: etiquetas=self.db.etiquetas_visibles(tabla,self._registros)
-        except Exception as e: self._error(e);self._registros=[]
+        except Exception as e: self._error(e);self._registros=[];error=True
         for item in self.grid_tabla.get_children(): self.grid_tabla.delete(item)
         for n,row in enumerate(self._registros):
             valores=[]
@@ -1878,8 +1956,19 @@ class CEMSEApp(tk.Tk):
                 valores.append(valor)
             self.grid_tabla.insert('', 'end', iid=str(row[SCHEMAS[tabla]['pk']]),
                 values=valores,tags=('pair',) if n%2 else ())
-        if tabla == 'talleres': self.grid_tabla.xview_moveto(0)
-        self.table_count.configure(text=f'{len(self._registros)} registro(s) mostrados')
+        self.grid_tabla.xview_moveto(0)
+        self.grid_tabla.yview_moveto(0)
+        cantidad=len(self._registros)
+        self.table_count.configure(text=f'{cantidad} registro(s) mostrados')
+        if error:
+            mensaje='No se pudo consultar la información.'
+        elif not self.conectado:
+            mensaje='Sin conexión.'
+        elif self.search_var.get().strip():
+            mensaje=f'{cantidad} coincidencia(s).' if cantidad else 'No se encontraron coincidencias. Prueba otro término o pulsa Limpiar.'
+        else:
+            mensaje=f'{cantidad} registro(s) mostrados.'
+        self.search_status.configure(text=mensaje)
 
     def _seleccionado(self,tabla):
         sel=self.grid_tabla.selection()
@@ -1932,7 +2021,7 @@ class CEMSEApp(tk.Tk):
         if id is not None:self._modal_form(tabla,id)
 
     def _eliminar(self,tabla):
-        if self.rol!='administrador': return
+        if self.rol!='administrador' or tabla not in SCHEMAS or self.pagina!=tabla: return
         if not self.conectado:
             self._requiere_conexion();return
         id=self._seleccionado(tabla)
@@ -1941,7 +2030,9 @@ class CEMSEApp(tk.Tk):
         if fila is None:return
         valores=self.grid_tabla.item(str(id),'values')
         resumen=' · '.join(str(v) for v in valores[:3] if v)
-        if not messagebox.askyesno('Confirmar eliminación',f'¿Eliminar el registro seleccionado?\n{resumen}\n\nSi tiene registros relacionados, MariaDB puede impedirlo.'):return
+        aviso = ('La asistencia quedará SIN REGISTRAR; la inscripción y la sesión se conservarán.'
+                 if tabla=='asistencias' else 'Si existen registros vinculados, MariaDB impedirá la eliminación.')
+        if not messagebox.askyesno('Confirmar eliminación',f'¿Eliminar definitivamente el registro seleccionado?\n{resumen}\n\n{aviso}',default='no',parent=self):return
         try:
             self.db.eliminar(tabla,id);self._cargar_tabla(tabla)
             messagebox.showinfo('Registro eliminado','El registro fue eliminado correctamente.')
@@ -2121,6 +2212,9 @@ class CEMSEApp(tk.Tk):
         l(tip,'CONTROL DE PERMANENCIA',9,True,fg=C['royal'],bg=C['royal_light']).pack(anchor='w')
         l(tip,'Una entrada no equivale a asistencia confirmada. Registra la salida y verifica la permanencia antes de marcar PRESENTE.',
           10,fg=C['ink'],bg=C['royal_light'],wraplength=780,justify='left').pack(anchor='w',pady=(5,0))
+        if self.rol=='administrador':
+            fila_borrar=tk.Frame(body,bg=C['bg']);fila_borrar.pack(fill='x',pady=(0,10))
+            boton(fila_borrar,'Eliminar asistencia seleccionada',self._eliminar_asistencia_control,color='red',padx=12).pack(side='left')
         panel=caja(body,10,12);panel.pack(fill='both',expand=True)
         self.control_tree=self._tree(panel,['participante','ci','estado','hora_entrada','hora_salida'],height=12)
         buttons=tk.Frame(body,bg=C['bg']);buttons.pack(fill='x',pady=15)
@@ -2149,6 +2243,28 @@ class CEMSEApp(tk.Tk):
                 values=[formato(r.get(c)) for c in ('participante','ci','estado','hora_entrada','hora_salida')],
                 tags=('pair',) if n%2 else ())
         self.control_caption.configure(text=f'{len(self._asistencias)} participante(s) inscritos en la sesión.')
+
+    def _eliminar_asistencia_control(self):
+        # Solo el administrador puede eliminar una asistencia; nunca la inscripción.
+        if self.rol!='administrador' or self.pagina!='control':return
+        if not self.conectado:self._requiere_conexion();return
+        sel=self.control_tree.selection()
+        if not sel:
+            messagebox.showwarning('Seleccionar participante','Selecciona una fila de la tabla.',parent=self);return
+        identidad=int(sel[0]);sesion=self.sesion_seleccionada
+        fila=next((r for r in self._asistencias if r['id_inscripcion']==identidad),None)
+        if not fila or not fila.get('id_asistencia'):
+            messagebox.showinfo('Sin asistencia','Esta persona todavía no tiene una asistencia registrada en esta sesión.',parent=self);return
+        if not messagebox.askyesno('Confirmar eliminación',f"¿Eliminar la asistencia de {fila['participante']} en esta sesión?\n\nSe eliminará únicamente su asistencia. Volverá a aparecer como SIN REGISTRAR.",default='no',parent=self):return
+        try:
+            if not any(s['id_sesion']==sesion for s in self._sesiones_items()):raise ValueError('Sesión no autorizada.')
+            actual=self.db.uno('SELECT id_asistencia FROM asistencias WHERE id_inscripcion=%s AND id_sesion=%s',(identidad,sesion))
+            if not actual or actual['id_asistencia']!=fila['id_asistencia']:
+                raise ValueError('La asistencia cambió o ya no existe. Actualiza el listado.')
+            self.db.eliminar('asistencias',actual['id_asistencia'])
+            self._cargar_control()
+            messagebox.showinfo('Asistencia eliminada','La asistencia quedó sin registrar.',parent=self)
+        except Exception as e:self._error(e)
 
     def _accion(self,accion):
         if self.rol not in ('administrador','encargado','pasante'): return
@@ -2375,5 +2491,5 @@ if __name__ == '__main__':
     elif not sys.argv[1:]:
         CEMSEApp().mainloop()
     else:
-        print('Uso: py logeo_cemse.py [--crear-admin]')
+        print('Uso: py cemse_prototipo.py [--crear-admin]')
 
