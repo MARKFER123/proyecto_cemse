@@ -108,4 +108,4 @@ Implementar respaldos automáticos, ampliar los reportes estadísticos y realiza
 
 Proyecto Integrador - Hito 4
 
-La Paz - Bolivia, 2026.
+La Paz - Bolivia 2026.
