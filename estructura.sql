@@ -22,6 +22,19 @@ CREATE TABLE `asistencias` (
   `fecha_actualizacion` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp()
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb3 COLLATE=utf8mb3_general_ci;
 
+CREATE TABLE `auditoria` (
+  `id_auditoria` int(11) NOT NULL,
+  `id_usuario` int(11) DEFAULT NULL,
+  `correo` varchar(120) DEFAULT NULL,
+  `rol` varchar(30) DEFAULT NULL,
+  `accion` varchar(60) NOT NULL,
+  `modulo` varchar(60) NOT NULL,
+  `id_registro` int(11) DEFAULT NULL,
+  `descripcion` varchar(255) DEFAULT NULL,
+  `resultado` enum('EXITOSO','FALLIDO') NOT NULL,
+  `fecha_creacion` datetime NOT NULL DEFAULT current_timestamp()
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
 CREATE TABLE `encargados` (
   `id_encargado` int(11) NOT NULL,
   `nombres` varchar(80) NOT NULL,
@@ -81,7 +94,9 @@ CREATE TABLE `pasantes` (
 
 CREATE TABLE `roles` (
   `id_rol` int(11) NOT NULL,
-  `nombre` varchar(30) NOT NULL
+  `nombre` varchar(30) NOT NULL,
+  `fecha_creacion` datetime NOT NULL DEFAULT current_timestamp(),
+  `fecha_actualizacion` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp()
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb3 COLLATE=utf8mb3_general_ci;
 
 CREATE TABLE `sesiones` (
@@ -121,8 +136,9 @@ CREATE TABLE `usuarios` (
   `id_pasante` int(11) DEFAULT NULL,
   `id_participante` int(11) DEFAULT NULL,
   `activo` tinyint(1) NOT NULL DEFAULT 1,
-  `fecha_creacion` datetime DEFAULT current_timestamp(),
-  `fecha_actualizacion` datetime DEFAULT current_timestamp() ON UPDATE current_timestamp()
+  `observaciones` varchar(255) DEFAULT NULL,
+  `fecha_creacion` datetime NOT NULL DEFAULT current_timestamp(),
+  `fecha_actualizacion` datetime NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp()
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb3 COLLATE=utf8mb3_general_ci;
 
 
@@ -130,6 +146,10 @@ ALTER TABLE `asistencias`
   ADD PRIMARY KEY (`id_asistencia`),
   ADD UNIQUE KEY `uq_asistencia_inscripcion_sesion` (`id_inscripcion`,`id_sesion`),
   ADD KEY `fk_asistencias_sesion` (`id_sesion`);
+
+ALTER TABLE `auditoria`
+  ADD PRIMARY KEY (`id_auditoria`),
+  ADD KEY `fk_auditoria_usuario` (`id_usuario`);
 
 ALTER TABLE `encargados`
   ADD PRIMARY KEY (`id_encargado`),
@@ -178,6 +198,9 @@ ALTER TABLE `usuarios`
 ALTER TABLE `asistencias`
   MODIFY `id_asistencia` int(11) NOT NULL AUTO_INCREMENT;
 
+ALTER TABLE `auditoria`
+  MODIFY `id_auditoria` int(11) NOT NULL AUTO_INCREMENT;
+
 ALTER TABLE `encargados`
   MODIFY `id_encargado` int(11) NOT NULL AUTO_INCREMENT;
 
@@ -209,6 +232,9 @@ ALTER TABLE `usuarios`
 ALTER TABLE `asistencias`
   ADD CONSTRAINT `fk_asistencias_inscripcion` FOREIGN KEY (`id_inscripcion`) REFERENCES `inscripciones` (`id_inscripcion`) ON UPDATE CASCADE,
   ADD CONSTRAINT `fk_asistencias_sesion` FOREIGN KEY (`id_sesion`) REFERENCES `sesiones` (`id_sesion`) ON UPDATE CASCADE;
+
+ALTER TABLE `auditoria`
+  ADD CONSTRAINT `fk_auditoria_usuario` FOREIGN KEY (`id_usuario`) REFERENCES `usuarios` (`id_usuario`) ON DELETE SET NULL ON UPDATE CASCADE;
 
 ALTER TABLE `inscripciones`
   ADD CONSTRAINT `fk_inscripciones_participante` FOREIGN KEY (`id_participante`) REFERENCES `participantes` (`id_participante`) ON UPDATE CASCADE,
