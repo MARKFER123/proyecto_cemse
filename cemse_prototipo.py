@@ -1,11 +1,12 @@
 """CEMSE: prototipo local Tkinter + MariaDB, en un solo archivo.
 Primera cuenta: py cemse_prototipo.py --crear-admin
 Uso habitual: py cemse_prototipo.py
-Usa PyMySQL, las diez tablas existentes y contraseñas PBKDF2.
+Usa PyMySQL, las once tablas existentes y contraseñas PBKDF2.
 No crea datos de ejemplo. No es una arquitectura de seguridad de producción.
 """
 
 from collections import OrderedDict, Counter
+from contextlib import contextmanager
 from hmac import compare_digest
 from hashlib import pbkdf2_hmac
 from secrets import token_bytes
@@ -277,8 +278,14 @@ class BaseDatos:
     def __init__(self):
         self.conn = None
         self.config = None
+        self.actor = None
+        self._en_transaccion = False
 
-    def conectar(self, host='127.0.0.1', puerto=3306, usuario='root', contrasena='', base='cemse_asistencias_prototipo'):
+    def conectar(self, host='127.0.0.1', puerto=3306, usuario='cemse_app', contrasena=None, base='cemse_asistencias_prototipo'):
+        if contrasena is None:
+            contrasena = environ.get('CEMSE_DB_PASSWORD')
+        if not contrasena:
+            raise RuntimeError('Falta configurar CEMSE_DB_PASSWORD en la terminal antes de iniciar el prototipo.')
         if pymysql is None:
             raise RuntimeError('Falta el conector PyMySQL. En la terminal de VS Code ejecuta una sola vez: py -m pip install pymysql')
         if self.conn:
@@ -299,10 +306,11 @@ class BaseDatos:
             try: self.conn.close()
             except Exception: pass
             self.conn = None
+        self.actor = None
 
     def consulta(self, sql, valores=()):
         if self.conn is None: raise RuntimeError('No existe conexión a MariaDB.')
-        self.conn.ping(reconnect=True)
+        if not self._en_transaccion: self.conn.ping(reconnect=True)
         with self.conn.cursor() as cur:
             cur.execute(sql, valores)
             return cur.fetchall()
@@ -313,16 +321,70 @@ class BaseDatos:
 
     def ejecutar(self, sql, valores=()):
         if not self.conn: raise RuntimeError('No existe conexión a MariaDB.')
-        self.conn.ping(reconnect=True)
+        if not self._en_transaccion: self.conn.ping(reconnect=True)
         try:
             with self.conn.cursor() as cur:
                 cur.execute(sql, valores)
                 inserted = cur.lastrowid
-            self.conn.commit()
+            if not self._en_transaccion: self.conn.commit()
             return inserted
+        except Exception:
+            if not self._en_transaccion: self.conn.rollback()
+            raise
+
+    @contextmanager
+    def transaccion(self):
+        # Las operaciones relacionadas y su auditoría se guardan juntas.
+        if self._en_transaccion:
+            yield
+            return
+        if not self.conn: raise RuntimeError('No existe conexión a MariaDB.')
+        self.conn.ping(reconnect=True)
+        self.conn.begin()
+        self._en_transaccion = True
+        try:
+            yield
+            self.conn.commit()
         except Exception:
             self.conn.rollback()
             raise
+        finally:
+            self._en_transaccion = False
+
+    def auditar(self, accion, modulo, id_registro=None, descripcion=None,
+                resultado='EXITOSO', actor=None):
+        a = self.actor if actor is None else actor
+        a = a or {}
+        correo = str(a.get('correo') or '')[:120] or None
+        rol = str(a.get('rol') or '')[:30] or None
+        return self.ejecutar("""INSERT INTO auditoria
+            (id_usuario,correo,rol,accion,modulo,id_registro,descripcion,resultado)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
+            (a.get('id_usuario'),correo,rol,accion,modulo,id_registro,
+             (descripcion or '')[:255] or None,resultado))
+
+    def auditar_fallo(self, accion, modulo, id_registro=None, descripcion='Operación no completada'):
+        # No guardar excepciones SQL, datos personales de formularios ni contraseñas.
+        try:
+            self.auditar(accion,modulo,id_registro,descripcion,'FALLIDO')
+        except Exception:
+            print('No fue posible escribir el registro de auditoría.',file=sys.stderr)
+
+    def historial_auditoria(self, texto='', rol='', accion='', fecha='', resultado=''):
+        if not self.actor or self.actor.get('rol')!='administrador':
+            raise ValueError('Consulta de auditoría no autorizada.')
+        filtros=[]; args=[]
+        if texto.strip():
+            filtros.append(self._coincide_busqueda(['correo','rol','accion','modulo','descripcion']))
+            args.append(texto.strip())
+        for columna,valor in [('rol',rol),('accion',accion),('resultado',resultado)]:
+            if valor and valor!='Todos':
+                filtros.append(columna+'=%s');args.append(valor)
+        if fecha.strip():
+            dia=validar_campo('fecha',F('Fecha','date',None,True),fecha)
+            filtros.append('DATE(fecha_creacion)=%s');args.append(dia)
+        sql='SELECT * FROM auditoria'+(' WHERE '+' AND '.join(filtros) if filtros else '')
+        return self.consulta(sql+' ORDER BY fecha_creacion DESC,id_auditoria DESC LIMIT 1000',tuple(args))
 
     def comprobar_estructura(self):
         base = self.config['base']
@@ -339,12 +401,13 @@ class BaseDatos:
             faltan = set(esquema['fields']) | {esquema['pk']}
             faltan -= presentes[tabla]
             if faltan: errores.append(f'{tabla}: faltan {", ".join(sorted(faltan))}')
-        adicionales = {'roles': {'id_rol','nombre'}, 'usuarios': {'id_usuario','id_rol','correo','contrasena_hash','id_encargado','id_pasante','id_participante','activo','fecha_creacion','fecha_actualizacion'}}
+        adicionales = {'roles': {'id_rol','nombre'}, 'usuarios': {'id_usuario','id_rol','correo','contrasena_hash','id_encargado','id_pasante','id_participante','activo','fecha_creacion','fecha_actualizacion','observaciones'},
+                      'auditoria': {'id_auditoria','id_usuario','correo','rol','accion','modulo','id_registro','descripcion','resultado','fecha_creacion'}}
         for tabla, campos in adicionales.items():
             faltan = campos - presentes.get(tabla, set())
             if faltan: errores.append(f'{tabla}: faltan {", ".join(sorted(faltan))}')
         if errores:
-            raise RuntimeError('La estructura no coincide con las 10 tablas del sistema:\n' + '\n'.join(errores) +
+            raise RuntimeError('La estructura no coincide con las 11 tablas del sistema:\n' + '\n'.join(errores) +
                                '\n\nComprueba las tablas y columnas en phpMyAdmin; no se modificará tu base automáticamente.')
         # Confirma que hay una UNIQUE compuesta en ambas tablas críticas.
         indices = self.consulta('''SELECT TABLE_NAME AS tabla, INDEX_NAME AS idx, GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) AS columnas
@@ -438,7 +501,7 @@ class BaseDatos:
             elif n > cupo:
                 disponibles = f'0 (exceso: {n-cupo})'
             elif n == cupo:
-                disponibles = '0 (Lleno)'
+                disponibles = '0 (Completo)'
             else:
                 disponibles = str(cupo-n)
             resultado.append(dict(fila, inscritos=n, cupos_disponibles=disponibles))
@@ -509,33 +572,64 @@ class BaseDatos:
 
     def guardar(self, tabla, datos, identidad=None):
         self._permitida(tabla)
-        # Las validaciones ya se ejecutaron en el controlador antes de llegar aquí.
-        campos = list(SCHEMAS[tabla]['fields'])
-        vals = tuple(datos[k] for k in campos)
-        if identidad is None:
-            sql = f'INSERT INTO `{tabla}` ({", ".join("`"+c+"`" for c in campos)}) VALUES ({", ".join(["%s"]*len(campos))})'
-            return self.ejecutar(sql, vals)
-        pk = SCHEMAS[tabla]['pk']
-        sql = f'UPDATE `{tabla}` SET {", ".join("`"+c+"`=%s" for c in campos)} WHERE `{pk}`=%s'
-        self.ejecutar(sql, vals + (identidad,))
-        return identidad
+        accion='CREAR' if identidad is None else 'EDITAR'
+        externa=self._en_transaccion
+        try:
+            with self.transaccion():
+                self.validar_relaciones(tabla,datos,identidad)
+                campos = list(SCHEMAS[tabla]['fields'])
+                vals = tuple(datos[k] for k in campos)
+                pk = SCHEMAS[tabla]['pk']
+                if identidad is None:
+                    sql = f'INSERT INTO `{tabla}` ({", ".join("`"+c+"`" for c in campos)}) VALUES ({", ".join(["%s"]*len(campos))})'
+                    codigo=self.ejecutar(sql,vals)
+                else:
+                    anterior=self.uno(f'SELECT * FROM `{tabla}` WHERE `{pk}`=%s FOR UPDATE',(identidad,))
+                    if not anterior: raise ValueError('El registro ya no existe.')
+                    if tabla=='talleres':
+                        if anterior['estado']!='CANCELADO' and datos['estado']=='CANCELADO': accion='CANCELAR_TALLER'
+                        elif anterior['estado']=='CANCELADO' and datos['estado']!='CANCELADO': accion='REACTIVAR_TALLER'
+                    sql=f'UPDATE `{tabla}` SET {", ".join("`"+c+"`=%s" for c in campos)} WHERE `{pk}`=%s'
+                    self.ejecutar(sql,vals+(identidad,));codigo=identidad
+                self.auditar(accion,tabla,codigo,'Registro guardado correctamente')
+                return codigo
+        except Exception:
+            if not externa: self.auditar_fallo(accion,tabla,identidad)
+            raise
+
+    def estado_taller(self, identidad, estado):
+        if estado not in ('CANCELADO','ACTIVO'): raise ValueError('Estado no permitido.')
+        accion='CANCELAR_TALLER' if estado=='CANCELADO' else 'REACTIVAR_TALLER'
+        try:
+            with self.transaccion():
+                fila=self.uno('SELECT estado FROM talleres WHERE id_taller=%s FOR UPDATE',(identidad,))
+                if not fila: raise ValueError('El taller ya no existe.')
+                if estado=='CANCELADO' and fila['estado']=='CANCELADO': raise ValueError('El taller ya está cancelado.')
+                if estado=='ACTIVO' and fila['estado']!='CANCELADO': raise ValueError('Solo se reactivan talleres cancelados.')
+                self.ejecutar('UPDATE talleres SET estado=%s WHERE id_taller=%s',(estado,identidad))
+                self.auditar(accion,'talleres',identidad,f"Estado: {fila['estado']} → {estado}")
+        except Exception:
+            self.auditar_fallo(accion,'talleres',identidad)
+            raise
 
     def eliminar(self, tabla, identidad):
         self._permitida(tabla)
+        if tabla=='talleres':
+            self.estado_taller(identidad,'CANCELADO')
+            return
         pk = SCHEMAS[tabla]['pk']
-        if not self.conn: raise RuntimeError('No existe conexión a MariaDB.')
-        self.conn.ping(reconnect=True)
         try:
-            with self.conn.cursor() as cur:
-                cur.execute(f'DELETE FROM `{tabla}` WHERE `{pk}`=%s', (identidad,))
-                afectados=cur.rowcount
-            if afectados != 1:
-                raise ValueError('El registro ya no existe. Actualiza el listado.')
-            self.conn.commit()
+            with self.transaccion():
+                with self.conn.cursor() as cur:
+                    cur.execute(f'DELETE FROM `{tabla}` WHERE `{pk}`=%s', (identidad,))
+                    afectados=cur.rowcount
+                if afectados != 1:
+                    raise ValueError('El registro ya no existe. Actualiza el listado.')
+                self.auditar('ELIMINAR',tabla,identidad,'Registro eliminado')
         except Exception as e:
-            self.conn.rollback()
+            self.auditar_fallo('ELIMINAR',tabla,identidad)
             if getattr(e,'args',()) and e.args[0] in (1451,1217):
-                raise ValueError('No se puede eliminar: existen registros relacionados (por ejemplo, cuentas, inscripciones o sesiones). Revisa esos vínculos o corrige el registro mediante Editar. No se borró ningún dato.') from None
+                raise ValueError('No se puede eliminar: existen registros relacionados. Revisa esos vínculos o usa Editar. No se borró ningún dato.') from None
             raise
 
     def referencias(self, tabla, identidades=None):
@@ -587,19 +681,26 @@ class BaseDatos:
             if not a or not s: raise ValueError('Selecciona inscripción y sesión existentes.')
             if a['id_taller'] != s['id_taller']:
                 raise ValueError('La inscripción y la sesión deben pertenecer al mismo taller.')
-        if tabla == 'sesiones':
-            t = self.registro('talleres', datos['id_taller'])
-            if t and not str(t['fecha_inicio']) <= datos['fecha'] <= str(t['fecha_fin']):
-                raise ValueError('La fecha de la sesión debe estar dentro de las fechas del taller.')
-        if tabla == 'inscripciones':
-            t = self.registro('talleres', datos['id_taller'])
+            anterior=self.registro('asistencias',identidad) if identidad else None
+            nuevo_vinculo=not anterior or anterior['id_inscripcion']!=datos['id_inscripcion'] or anterior['id_sesion']!=datos['id_sesion']
+            if nuevo_vinculo:
+                t=self.uno('SELECT estado FROM talleres WHERE id_taller=%s'+(' FOR UPDATE' if self._en_transaccion else ''),(a['id_taller'],))
+                if not t or t['estado']=='CANCELADO' or s['estado']=='CANCELADA':
+                    raise ValueError('No se permiten nuevas asistencias en talleres o sesiones cancelados.')
+        if tabla in ('sesiones','inscripciones'):
+            # Bloquea el taller durante la operación para no registrar tras cancelarlo.
+            bloqueo=' FOR UPDATE' if self._en_transaccion else ''
+            t=self.uno('SELECT * FROM talleres WHERE id_taller=%s'+bloqueo,(datos['id_taller'],))
             if not t: raise ValueError('El taller seleccionado no existe.')
-            cupo = t.get('cupo_maximo')
-            if cupo:
-                r = self.uno('''SELECT COUNT(*) AS n FROM inscripciones WHERE id_taller=%s AND estado='INSCRITO' AND id_inscripcion<>%s''',
-                             (datos['id_taller'], identidad or -1))
-                if r['n'] >= cupo and datos['estado'] == 'INSCRITO':
-                    raise ValueError(f'El taller alcanzó su cupo máximo ({cupo}).')
+            anterior=self.registro(tabla,identidad) if identidad else None
+            nuevo_vinculo=not anterior or anterior['id_taller']!=datos['id_taller']
+            if tabla=='inscripciones' and anterior:
+                nuevo_vinculo=nuevo_vinculo or anterior['id_participante']!=datos['id_participante'] or (anterior['estado']!='INSCRITO' and datos['estado']=='INSCRITO')
+            if nuevo_vinculo and t['estado']=='CANCELADO':
+                raise ValueError('No se permiten nuevos registros en talleres cancelados.')
+            if tabla=='sesiones' and not str(t['fecha_inicio']) <= datos['fecha'] <= str(t['fecha_fin']):
+                raise ValueError('La fecha de la sesión debe estar dentro de las fechas del taller.')
+            # El cupo es referencial: no bloquea nuevas inscripciones.
         return True
 
     def sesiones_disponibles(self):
@@ -608,6 +709,7 @@ class BaseDatos:
                               CONCAT_WS(' ',p.nombres,p.apellido_paterno,p.apellido_materno) AS pasante
                         FROM sesiones s JOIN talleres t ON t.id_taller=s.id_taller
                         JOIN pasantes p ON p.id_pasante=s.id_pasante
+                        WHERE t.estado<>'CANCELADO' AND s.estado<>'CANCELADA'
                         ORDER BY s.fecha DESC, s.hora_inicio DESC, s.id_sesion DESC LIMIT 400''')
 
     def alumnos_sesion(self, id_sesion):
@@ -621,12 +723,26 @@ class BaseDatos:
                     WHERE s.id_sesion=%s ORDER BY p.apellido_paterno,p.nombres''', (id_sesion,))
 
     def accion_asistencia(self, id_sesion, id_inscripcion, accion):
+        nombre='ASISTENCIA_'+accion.upper()
+        try:
+            with self.transaccion():
+                self._accion_asistencia(id_sesion,id_inscripcion,accion)
+                fila=self.uno('SELECT id_asistencia FROM asistencias WHERE id_inscripcion=%s AND id_sesion=%s',(id_inscripcion,id_sesion))
+                self.auditar(nombre,'control',fila['id_asistencia'],f'Sesión {id_sesion}; inscripción {id_inscripcion}')
+        except Exception:
+            self.auditar_fallo(nombre,'control',descripcion=f'Sesión {id_sesion}; inscripción {id_inscripcion}')
+            raise
+
+    def _accion_asistencia(self, id_sesion, id_inscripcion, accion):
         if accion not in ('entrada','salida','presente','ausente','observado'):
             raise ValueError('Acción no válida.')
         ses = self.registro('sesiones',id_sesion)
         ins = self.registro('inscripciones',id_inscripcion)
         if not ses or not ins or ses['id_taller'] != ins['id_taller'] or ins['estado'] != 'INSCRITO':
             raise ValueError('La inscripción no corresponde a esta sesión o no está activa.')
+        t=self.uno('SELECT estado FROM talleres WHERE id_taller=%s FOR UPDATE',(ses['id_taller'],))
+        if not t or t['estado']=='CANCELADO':
+            raise ValueError('No puedes registrar asistencia de un taller cancelado.')
         if ses['estado'] == 'CANCELADA':
             raise ValueError('No puedes registrar asistencia a una sesión cancelada.')
         fila = self.uno('SELECT * FROM asistencias WHERE id_inscripcion=%s AND id_sesion=%s', (id_inscripcion,id_sesion))
@@ -974,6 +1090,7 @@ TEMAS_MODULO = {
     'reportes': ('#52623B','#E9F0D9','#F8FAF2'),
     'config': ('#52637A','#E5EAF2','#F5F7FA'),
     'usuarios': ('#85477E','#F3E0F1','#FCF6FC'),
+    'auditoria': ('#694B95','#EEE3F9','#FAF6FD'),
 }
 MODULOS_EQUIVALENTES = {'mis_talleres':'talleres','mis_sesiones':'sesiones',
     'mis_inscritos':'participantes','mis_pasantes':'pasantes','mis_reportes':'reportes',
@@ -1000,7 +1117,7 @@ NAV = [
     ('Pasantes','pasantes','♧'), ('Participantes','participantes','♙'), ('Talleres','talleres','▣'),
     ('Sesiones','sesiones','▦'), ('Inscripciones','inscripciones','☷'),
     ('Asistencias','asistencias','✓'), ('Control de asistencia','control','◷'),
-    ('Reportes','reportes','▥'), ('Configuración','config','⚙')
+    ('Reportes','reportes','▥'), ('Auditoría','auditoria','◉'), ('Configuración','config','⚙')
 ]
 
 
@@ -1063,20 +1180,40 @@ def autenticar(db, rol, correo, clave):
     cuenta.pop('contrasena_hash')
     return cuenta
 
-def crear_usuario(db, rol, correo, clave, identidad=None):
-    if rol not in PERFILES: raise ValueError('Rol inválido.')
-    correo = validar_campo('correo', F('Correo','email',120,True), correo).lower()
-    if len(clave)<12: raise ValueError('Usa al menos 12 caracteres para la contraseña.')
-    ids = dict(id_encargado=None,id_pasante=None,id_participante=None)
-    if rol != 'administrador':
-        tabla,campo = VINCULOS[rol]
-        if not identidad or not db.registro(tabla, identidad): raise ValueError('Primero registra a esta persona en su tabla correspondiente.')
-        ids[campo] = identidad
-    elif identidad is not None: raise ValueError('El administrador no necesita un vínculo personal.')
-    r = db.uno('SELECT id_rol FROM roles WHERE nombre=%s',(rol,))
-    if not r: raise ValueError('El rol no existe en MariaDB.')
-    return db.ejecutar("""INSERT INTO usuarios (id_rol,correo,contrasena_hash,id_encargado,id_pasante,id_participante,activo)
-        VALUES (%s,%s,%s,%s,%s,%s,1)""",(r['id_rol'],correo,generar_hash(clave),ids['id_encargado'],ids['id_pasante'],ids['id_participante']))
+def crear_usuario(db, rol, correo, clave, identidad=None, observaciones=None, nuevo_participante=None):
+    try:
+        if rol not in PERFILES: raise ValueError('Rol inválido.')
+        correo = validar_campo('correo', F('Correo','email',120,True), correo).lower()
+        if len(clave)<12: raise ValueError('Usa al menos 12 caracteres para la contraseña.')
+        observaciones=validar_campo('observaciones',F('Observaciones','textarea',255),observaciones)
+        if nuevo_participante is not None:
+            if rol!='participante' or identidad is not None: raise ValueError('Selecciona un solo tipo de vínculo.')
+            nuevo_participante=validar_registro('participantes',nuevo_participante)
+        ids = dict(id_encargado=None,id_pasante=None,id_participante=None)
+        digest=generar_hash(clave)
+        with db.transaccion():
+            r=db.uno('SELECT id_rol FROM roles WHERE nombre=%s',(rol,))
+            if not r: raise ValueError('El rol no existe en MariaDB.')
+            if db.uno('SELECT id_usuario FROM usuarios WHERE correo=%s',(correo,)):
+                raise ValueError('Ya existe una cuenta con ese correo.')
+            if nuevo_participante is not None:
+                if db.uno('SELECT id_participante FROM participantes WHERE ci=%s',(nuevo_participante['ci'],)):
+                    raise ValueError('El CI ya existe. Selecciona al participante registrado.')
+                identidad=db.guardar('participantes',nuevo_participante)
+            if rol in VINCULOS:
+                tabla,campo=VINCULOS[rol]
+                if not identidad or not db.registro(tabla,identidad): raise ValueError('Selecciona una persona registrada.')
+                if db.uno(f'SELECT id_usuario FROM usuarios WHERE `{campo}`=%s',(identidad,)):
+                    raise ValueError('Esta persona ya tiene una cuenta.')
+                ids[campo]=identidad
+            elif identidad is not None: raise ValueError('El administrador no necesita un vínculo personal.')
+            codigo=db.ejecutar("""INSERT INTO usuarios (id_rol,correo,contrasena_hash,id_encargado,id_pasante,id_participante,activo,observaciones)
+                VALUES (%s,%s,%s,%s,%s,%s,1,%s)""",(r['id_rol'],correo,digest,ids['id_encargado'],ids['id_pasante'],ids['id_participante'],observaciones))
+            db.auditar('CREAR_USUARIO','usuarios',codigo,'Cuenta creada; perfil: '+rol)
+            return codigo
+    except Exception:
+        db.auditar_fallo('CREAR_USUARIO','usuarios')
+        raise
 
 def datos_perfil(db, cuenta, pagina):
     rol = cuenta['rol']
@@ -1195,7 +1332,7 @@ class CEMSEApp(tk.Tk):
         self._reporte=[]
         self._sesiones=[]
         self._asistencias=[]
-        self.configuracion={'host':'127.0.0.1','puerto':'3306','usuario':'root','base':'cemse_asistencias_prototipo'}
+        self.configuracion={'host':'127.0.0.1','puerto':'3306','usuario':'cemse_app','base':'cemse_asistencias_prototipo'}
         self._style()
         self.rol = None
         self.correo_sesion = None
@@ -1455,8 +1592,13 @@ class CEMSEApp(tk.Tk):
         if not correo.strip() or not clave:
             self.login_error.set('Introduce el correo y la contraseña.'); return False
         try:
-            self.db.conectar(**self._conf_con_password(), contrasena=environ.get('CEMSE_DB_PASSWORD',''))
+            self.db.conectar(**self._conf_con_password(), contrasena=environ.get('CEMSE_DB_PASSWORD'))
             cuenta = autenticar(self.db, rol, correo, clave)
+            if cuenta:
+                self.db.auditar('INICIAR_SESION','acceso',descripcion='Acceso correcto',actor=cuenta)
+                self.db.actor=cuenta
+            else:
+                self.db.auditar('INICIAR_SESION','acceso',descripcion='Credenciales o vínculo no válidos',resultado='FALLIDO',actor={'correo':correo.strip().lower(),'rol':rol})
         except Exception as e:
             self.db.cerrar(); self.conectado=False
             if rol=='administrador':
@@ -1480,6 +1622,9 @@ class CEMSEApp(tk.Tk):
         return True
 
     def _cerrar_sesion(self):
+        if self.conectado and self.db.actor:
+            try: self.db.auditar('CERRAR_SESION','acceso',descripcion='Cierre de sesión')
+            except Exception: messagebox.showwarning('Auditoría','No se pudo registrar el cierre de sesión.',parent=self)
         self._bienvenida()
 
     def _nav_permitida(self,pagina):
@@ -1601,7 +1746,7 @@ class CEMSEApp(tk.Tk):
             btn=tk.Button(frame,text=f'  {icono}     {nombre}',anchor='w',
                            command=lambda c=clave:self.mostrar(c),bg=C['navy'],fg=C['side_text'],
                            activebackground=C['navy2'],activeforeground='white',bd=0,relief='flat',
-                           highlightthickness=0,cursor='hand2',padx=12,pady=6,font=('Segoe UI',10))
+                           highlightthickness=0,cursor='hand2',padx=12,pady=4,font=('Segoe UI',10))
             btn.pack(fill='x')
             self.nav_buttons[clave]=btn
         bottom=tk.Frame(self.sidebar,bg=C['navy2'],padx=19,pady=13)
@@ -1675,11 +1820,11 @@ class CEMSEApp(tk.Tk):
                           relief='solid' if selected else 'flat',bd=1 if selected else 0,
                           font=('Segoe UI',10,'bold' if selected else 'normal'))
         title = {'inicio':'Panel general','control':'Control de asistencia','reportes':'Reportes y estadísticas',
-                 'config':'Configuración de conexión'}.get(pagina,SCHEMAS.get(pagina,{}).get('title','CEMSE'))
+                 'config':'Configuración de conexión','auditoria':'Auditoría del sistema'}.get(pagina,SCHEMAS.get(pagina,{}).get('title','CEMSE'))
         sub = {'inicio':'Información y resultados de la gestión educativa',
                'control':'Registra la entrada, salida y revisión de cada participante',
                'reportes':'Consulta resultados por taller, sesión y estado',
-               'config':'Verifica las diez tablas de XAMPP'}.get(pagina,SCHEMAS.get(pagina,{}).get('subtitle',''))
+               'config':'Verifica las once tablas de XAMPP','auditoria':'Historial de accesos y operaciones del sistema'}.get(pagina,SCHEMAS.get(pagina,{}).get('subtitle',''))
         if self.rol!='administrador':
             title=next(n for n,k,_ in NAV_PERFIL[self.rol] if k==pagina)
             sub=VISTAS_PERFIL.get(pagina,(PERFILES[self.rol]['descripcion'],[]))[0]
@@ -1694,6 +1839,7 @@ class CEMSEApp(tk.Tk):
         elif pagina=='control': self._control()
         elif pagina=='reportes': self._reportes()
         elif pagina=='config': self._config()
+        elif pagina=='auditoria': self._auditoria()
 
     def _actualizar_estado_conexion(self):
         if self.rol=='administrador':
@@ -1857,6 +2003,8 @@ class CEMSEApp(tk.Tk):
             else:
                 tree.column(c,anchor='w',width=max(ancho,minimo),minwidth=minimo,stretch=wide)
         tree.tag_configure('pair',background=C['soft'])
+        tree.tag_configure('cancelado',background='#FBE1E6',foreground='#A4384D')
+        tree.tag_configure('fallido',background='#FBE1E6',foreground='#A4384D')
         return tree
 
     def _tabla(self,tabla):
@@ -1908,14 +2056,16 @@ class CEMSEApp(tk.Tk):
             ayuda='Busca por nombre, institución o taller.' if tabla=='pasantes' else 'Busca por nombre, cargo o taller.'
             l(body,ayuda,10,fg=C['sub'],bg=C['bg']).pack(anchor='w',pady=(0,8))
         if tabla == 'talleres':
-            l(body,'Inscritos: solo inscripciones activas. Disponibles: cupo máximo menos inscritos.',
+            l(body,'Cupo referencial: superar el máximo no bloquea la inscripción. Las filas rojas son talleres cancelados.',
               10,fg=C['sub'],bg=C['bg'],wraplength=660,justify='left').pack(anchor='w',pady=(0,4))
             l(body,'Cerrado: taller finalizado o cancelado. Desliza la tabla para ver encargado y fechas.',
               9,fg=C['sub'],bg=C['bg'],wraplength=660,justify='left').pack(anchor='w',pady=(0,8))
         actions=tk.Frame(body,bg=C['bg'])
         actions.pack(fill='x',pady=(0,12))
         boton(actions,'✎ Editar',lambda:self._editar(tabla),color='royal',padx=12).pack(side='left',padx=(0,8))
-        boton(actions,'Eliminar seleccionado',lambda:self._eliminar(tabla),color='red',padx=12).pack(side='left',padx=(0,8))
+        boton(actions,'Cancelar taller' if tabla=='talleres' else 'Eliminar seleccionado',lambda:self._eliminar(tabla),color='red',padx=12).pack(side='left',padx=(0,8))
+        if tabla=='talleres':
+            boton(actions,'Reactivar taller',self._reactivar_taller,color='mint',padx=12).pack(side='left',padx=(0,8))
         if tabla in ('pasantes','encargados'):
             boton(actions,'Ver sesiones y horarios',lambda:self._ver_horarios_personal(tabla),quiet=True,padx=12).pack(side='left')
         rows=caja(body,10,10)
@@ -1955,7 +2105,7 @@ class CEMSEApp(tk.Tk):
                     valor=formato(row.get(k))
                 valores.append(valor)
             self.grid_tabla.insert('', 'end', iid=str(row[SCHEMAS[tabla]['pk']]),
-                values=valores,tags=('pair',) if n%2 else ())
+                values=valores,tags=('cancelado',) if tabla=='talleres' and row.get('estado')=='CANCELADO' else ('pair',) if n%2 else ())
         self.grid_tabla.xview_moveto(0)
         self.grid_tabla.yview_moveto(0)
         cantidad=len(self._registros)
@@ -2028,6 +2178,15 @@ class CEMSEApp(tk.Tk):
         if id is None:return
         fila=next((r for r in self._registros if r[SCHEMAS[tabla]['pk']]==id),None)
         if fila is None:return
+        if tabla=='talleres':
+            if fila['estado']=='CANCELADO':
+                messagebox.showinfo('Taller cancelado','Este taller ya está cancelado.',parent=self);return
+            if not messagebox.askyesno('Cancelar taller',f"¿Cancelar {fila['nombre']}?\nSe conservarán todos sus registros y aparecerá en rojo.",default='no',parent=self):return
+            try:
+                self.db.estado_taller(id,'CANCELADO');self._cargar_tabla(tabla)
+                messagebox.showinfo('Taller cancelado','Se conservó el taller y su historial.',parent=self)
+            except Exception as e:self._error(e)
+            return
         valores=self.grid_tabla.item(str(id),'values')
         resumen=' · '.join(str(v) for v in valores[:3] if v)
         aviso = ('La asistencia quedará SIN REGISTRAR; la inscripción y la sesión se conservarán.'
@@ -2036,6 +2195,18 @@ class CEMSEApp(tk.Tk):
         try:
             self.db.eliminar(tabla,id);self._cargar_tabla(tabla)
             messagebox.showinfo('Registro eliminado','El registro fue eliminado correctamente.')
+        except Exception as e:self._error(e)
+
+    def _reactivar_taller(self):
+        if self.rol!='administrador' or not self.conectado or self.pagina!='talleres':return
+        identidad=self._seleccionado('talleres')
+        if identidad is None:return
+        fila=next((r for r in self._registros if r['id_taller']==identidad),None)
+        if not fila or fila['estado']!='CANCELADO':
+            messagebox.showwarning('Reactivar taller','Selecciona un taller cancelado.',parent=self);return
+        if not messagebox.askyesno('Reactivar taller',f"¿Cambiar {fila['nombre']} a ACTIVO?",default='no',parent=self):return
+        try:
+            self.db.estado_taller(identidad,'ACTIVO');self._cargar_tabla('talleres')
         except Exception as e:self._error(e)
 
     def _modal_form(self,tabla,identidad=None):
@@ -2088,11 +2259,14 @@ class CEMSEApp(tk.Tk):
             label=info['label']+('  *' if info['required'] else '  (opcional)')
             l(frame,label,10,True,fg=C['ink'],bg=C['bg']).pack(anchor='w',pady=(0,6))
             anterior=actual.get(k)
-            valor=formato(anterior)
+            valor=formato_fecha_hora(anterior)
             if not valor and k=='estado': valor=DEFAULTS.get(tabla,'')
             if info['type']=='fk':
                 ref=info['extra']
                 opciones=self.db.referencias(ref) if self.conectado else []
+                if self.conectado and ref=='talleres' and tabla in ('sesiones','inscripciones'):
+                    activos={str(r['id_taller']) for r in self.db.consulta("SELECT id_taller FROM talleres WHERE estado<>'CANCELADO'")}
+                    opciones=[(clave,texto) for clave,texto in opciones if clave in activos or clave==str(anterior)]
                 if self.conectado and anterior is not None and all(clave!=str(anterior) for clave,_ in opciones):
                     opciones=opciones_sin_ids(opciones+self.db.referencias(ref,[anterior]))
                 if not opciones:
@@ -2162,7 +2336,6 @@ class CEMSEApp(tk.Tk):
                 errores[k].configure(text='')
             try:
                 datos=validar_registro(tabla,raw)
-                self.db.validar_relaciones(tabla,datos,identidad)
                 self.db.guardar(tabla,datos,identidad)
                 w.destroy()
                 self._cargar_tabla(tabla)
@@ -2190,7 +2363,7 @@ class CEMSEApp(tk.Tk):
         campo = {'encargado':'t.id_encargado','pasante':'s.id_pasante'}.get(self.rol)
         if not campo: return []
         identidad=self.cuenta[VINCULOS[self.rol][1]]
-        return self.db.consulta("SELECT s.id_sesion,s.fecha,s.hora_inicio,s.hora_fin,s.modalidad,s.estado,t.nombre AS taller,t.id_taller,s.lugar, CONCAT_WS(' ',p.nombres,p.apellido_paterno,p.apellido_materno) AS pasante FROM sesiones s JOIN talleres t ON t.id_taller=s.id_taller JOIN pasantes p ON p.id_pasante=s.id_pasante WHERE "+campo+'=%s ORDER BY s.fecha DESC,s.hora_inicio DESC,s.id_sesion DESC LIMIT 400',(identidad,))
+        return self.db.consulta("SELECT s.id_sesion,s.fecha,s.hora_inicio,s.hora_fin,s.modalidad,s.estado,t.nombre AS taller,t.id_taller,s.lugar, CONCAT_WS(' ',p.nombres,p.apellido_paterno,p.apellido_materno) AS pasante FROM sesiones s JOIN talleres t ON t.id_taller=s.id_taller JOIN pasantes p ON p.id_pasante=s.id_pasante WHERE "+campo+"=%s AND t.estado<>'CANCELADO' AND s.estado<>'CANCELADA' ORDER BY s.fecha DESC,s.hora_inicio DESC,s.id_sesion DESC LIMIT 400",(identidad,))
 
     def _control(self):
         body=self._body();self._demo_notice(body)
@@ -2364,6 +2537,7 @@ class CEMSEApp(tk.Tk):
                 w=csv.writer(f,delimiter=';')
                 w.writerow(cols)
                 for r in self._reporte:w.writerow([formato(r.get(k)) for k in cols])
+            self.db.auditar('EXPORTAR_REPORTE','reportes',descripcion='Reporte CSV guardado')
             messagebox.showinfo('Reporte exportado','Archivo CSV guardado correctamente.')
         except Exception as e:self._error(e)
 
@@ -2377,9 +2551,10 @@ class CEMSEApp(tk.Tk):
         def verificar():
             try:
                 self.db.comprobar_estructura()
-                messagebox.showinfo('Conexión correcta','¡Conectado! Se verificaron las diez tablas y los índices críticos.')
+                cuenta_db = self.db.uno('SELECT CURRENT_USER() AS cuenta')['cuenta']
+                messagebox.showinfo('Conexión correcta',f'¡Conectado! Se verificaron las once tablas y los índices críticos.\nUsuario de MariaDB: {cuenta_db}')
             except Exception as e: self._error(e)
-        boton(card,'✓  Verificar las 10 tablas',verificar,color='mint').pack(anchor='w',pady=16)
+        boton(card,'✓  Verificar las 11 tablas',verificar,color='mint').pack(anchor='w',pady=16)
         tinta,pastel,_=TEMAS_MODULO['usuarios']
         usuarios=tk.Frame(card,bg=pastel,padx=16,pady=13)
         usuarios.pack(fill='x',pady=(6,0))
@@ -2389,58 +2564,137 @@ class CEMSEApp(tk.Tk):
         b.configure(bg='white',fg=tinta,activebackground=pastel,activeforeground=tinta)
         b.pack(anchor='w')
 
-    def _elegir_persona(self,rol):
-        """Selecciona el vínculo por nombre, no por identificador interno."""
-        tabla,campo=VINCULOS[rol]
-        opciones=self.db.referencias(tabla)
-        if not opciones:
-            messagebox.showwarning('Sin registros','Primero registra una persona en '+tabla+'.',parent=self)
-            return None
-        mapa={texto:int(clave) for clave,texto in opciones}
-        w=tk.Toplevel(self)
-        w.title('Vincular cuenta');w.transient(self)
-        w.geometry('650x230');w.minsize(480,230)
-        panel=caja(w,24,20);panel.pack(fill='both',expand=True)
-        seccion(panel,'Seleccionar persona','Elige el registro personal que corresponde a esta cuenta.').pack(fill='x')
-        var=tk.StringVar()
-        combo=ttk.Combobox(panel,textvariable=var,values=list(mapa),state='readonly',font=('Segoe UI',11))
-        combo.pack(fill='x',pady=16,ipady=4)
-        resultado=[None]
-        def aceptar():
-            if var.get() not in mapa:
-                messagebox.showwarning('Seleccionar persona','Selecciona una persona de la lista.',parent=w);return
-            resultado[0]=mapa[var.get()]
-            w.destroy()
-        acciones=tk.Frame(panel,bg=C['surface']);acciones.pack(fill='x')
-        boton(acciones,'Cancelar',w.destroy,quiet=True).pack(side='right')
-        boton(acciones,'Vincular cuenta',aceptar).pack(side='right',padx=8)
-        w.grab_set();combo.focus_set();self.wait_window(w)
-        return resultado[0]
+    def _auditoria(self):
+        if self.rol!='administrador': return
+        body=self._body(); self._demo_notice(body)
+        card=caja(body,22,18);card.pack(fill='x',pady=(0,12))
+        seccion(card,'Registro de actividad','Historial de solo lectura. Los accesos y cambios se guardan automáticamente.').pack(fill='x')
+        filtros=tk.Frame(card,bg=C['surface']);filtros.pack(fill='x',pady=(12,0))
+        for i in range(3): filtros.columnconfigure(i,weight=1,uniform='filtros')
+        texto=tk.StringVar();rol=tk.StringVar(value='Todos');accion=tk.StringVar(value='Todos');fecha=tk.StringVar();resultado=tk.StringVar(value='Todos')
+        acciones=['Todos','INICIAR_SESION','CERRAR_SESION','CREAR','EDITAR','ELIMINAR','CREAR_USUARIO','CANCELAR_TALLER','REACTIVAR_TALLER','ASISTENCIA_ENTRADA','ASISTENCIA_SALIDA','ASISTENCIA_PRESENTE','ASISTENCIA_AUSENTE','ASISTENCIA_OBSERVADO','EXPORTAR_REPORTE']
+        for i,(titulo,var,opciones) in enumerate([('Buscar correo o texto',texto,None),('Rol',rol,['Todos',*PERFILES]),('Acción',accion,acciones),('Fecha (AAAA-MM-DD)',fecha,None),('Resultado',resultado,['Todos','EXITOSO','FALLIDO'])]):
+            f=tk.Frame(filtros,bg=C['surface']);f.grid(row=i//3,column=i%3,sticky='ew',padx=5,pady=4)
+            l(f,titulo,9,True).pack(anchor='w')
+            ctrl=ttk.Combobox(f,textvariable=var,values=opciones,state='readonly') if opciones else tk.Entry(f,textvariable=var,font=('Segoe UI',10))
+            ctrl.pack(fill='x',ipady=4,pady=3)
+        panel=caja(body,10,10);panel.pack(fill='both',expand=True)
+        cols=['fecha_creacion','correo','rol','accion','modulo','resultado','descripcion']
+        tree=self._tree(panel,cols,height=12)
+        tree.column('fecha_creacion',width=170,minwidth=150)
+        tree.column('correo',width=235,minwidth=180)
+        tree.column('accion',width=185,minwidth=140)
+        tree.column('descripcion',width=320,minwidth=180)
+        filas={}
+        detalle=tk.StringVar(value='Selecciona una fila para ver sus detalles.')
+        tk.Label(body,textvariable=detalle,bg=C['bg'],fg=C['ink'],justify='left',wraplength=760,font=('Segoe UI',10)).pack(anchor='w',pady=(8,0))
+        cantidad=l(body,'',9,fg=C['sub'],bg=C['bg']);cantidad.pack(anchor='e')
+        def cargar():
+            try:
+                datos=self.db.historial_auditoria(texto.get(),rol.get(),accion.get(),fecha.get(),resultado.get()) if self.conectado else []
+                filas.clear()
+                for item in tree.get_children():tree.delete(item)
+                for i,r in enumerate(datos):
+                    clave=str(r['id_auditoria']);filas[clave]=r
+                    tree.insert('','end',iid=clave,values=[formato(r.get(c)) for c in cols],tags=('fallido',) if r['resultado']=='FALLIDO' else ('pair',) if i%2 else ())
+                cantidad.configure(text=f'{len(datos)} actividad(es) · hasta 1000 por consulta')
+                detalle.set('Selecciona una fila para ver sus detalles.')
+            except Exception as e:self._error(e)
+        def ver(_=None):
+            sel=tree.selection()
+            if not sel:return
+            r=filas[sel[0]]
+            detalle.set(f"Registro afectado: {r.get('id_registro') or 'No corresponde'} · {r.get('descripcion') or 'Sin detalle'}")
+        tree.bind('<<TreeviewSelect>>',ver)
+        b=tk.Frame(filtros,bg=C['surface']);b.grid(row=1,column=2,sticky='ew',padx=5)
+        boton(b,'Buscar / actualizar',cargar,padx=10,pady=8).pack(side='left')
+        def limpiar():
+            texto.set('');rol.set('Todos');accion.set('Todos');fecha.set('');resultado.set('Todos');cargar()
+        boton(b,'Limpiar',limpiar,quiet=True,padx=8,pady=8).pack(side='left',padx=4)
+        cargar()
 
     def _crear_usuario_dialogo(self):
         if self.rol!='administrador' or not self.conectado: return
-        from tkinter import simpledialog
-        rol=simpledialog.askstring('Nuevo usuario','Rol: administrador, encargado, pasante o participante',parent=self)
-        if rol is None: return
-        rol=rol.strip().lower()
-        if rol not in PERFILES: messagebox.showwarning('Rol','Rol inválido.'); return
-        identidad=None
-        if rol in VINCULOS:
+        w=tk.Toplevel(self);w.title('CEMSE · Crear usuario');w.transient(self);w.grab_set()
+        w.geometry('760x700');w.minsize(580,500);w.configure(bg=C['bg'])
+        head=tk.Frame(w,bg=C['accent_light'],padx=22,pady=14);head.pack(fill='x')
+        l(head,'Crear nuevo usuario',18,True,fg=C['accent']).pack(anchor='w')
+        l(head,'Vincula una persona registrada o registra un participante nuevo.',10,fg=C['sub'],wraplength=650,justify='left').pack(anchor='w')
+        foot=tk.Frame(w,bg=C['surface'],padx=18,pady=12);foot.pack(side='bottom',fill='x')
+        main=tk.Frame(w,bg=C['bg']);main.pack(fill='both',expand=True)
+        canvas=tk.Canvas(main,bg=C['bg'],highlightthickness=0);bar=ttk.Scrollbar(main,orient='vertical',command=canvas.yview)
+        canvas.configure(yscrollcommand=bar.set);bar.pack(side='right',fill='y');canvas.pack(side='left',fill='both',expand=True)
+        inner=tk.Frame(canvas,bg=C['bg'],padx=22,pady=14);wid=canvas.create_window((0,0),window=inner,anchor='nw')
+        canvas.bind('<Configure>',lambda e:canvas.itemconfigure(wid,width=e.width))
+        inner.bind('<Configure>',lambda e:canvas.configure(scrollregion=canvas.bbox('all')))
+        def rueda(e):
+            if not isinstance(e.widget,(ttk.Combobox,tk.Text)):canvas.yview_scroll(int(-e.delta/120),'units')
+        def bloquear_rueda_principal(e):
+            if e.widget is w:self.bind_all('<MouseWheel>',self._wheel)
+        self.unbind_all('<MouseWheel>')
+        w.bind('<MouseWheel>',rueda,add='+')
+        w.bind('<Destroy>',bloquear_rueda_principal,add='+')
+        role_names={p['nombre']:k for k,p in PERFILES.items()}
+        rol=tk.StringVar(value='Participante');tipo=tk.StringVar(value='existente');persona=tk.StringVar()
+        correo=tk.StringVar();clave=tk.StringVar();repetir=tk.StringVar();obs=tk.StringVar()
+        nuevos={k:tk.StringVar() for k in ('nombres','apellido_paterno','apellido_materno','ci','telefono')}
+        mapa={}
+        def campo(parent,titulo,var,opciones=None,show=None):
+            f=tk.Frame(parent,bg=parent.cget('bg'));f.pack(fill='x',pady=4)
+            l(f,titulo,10,True).pack(anchor='w',pady=(0,3))
+            c=ttk.Combobox(f,textvariable=var,values=opciones,state='readonly') if opciones is not None else tk.Entry(f,textvariable=var,show=show or '',bg='white',fg=C['ink'],font=('Segoe UI',11),relief='solid',bd=1)
+            c.pack(fill='x',ipady=5);return c
+        combo_rol=campo(inner,'Rol del usuario *',rol,list(role_names))
+        vinculo=tk.Frame(inner,bg=C['bg']);vinculo.pack(fill='x')
+        modo=tk.Frame(vinculo,bg=C['bg']);contenedor=tk.Frame(vinculo,bg=C['bg'])
+        l(modo,'Tipo de registro',10,True).pack(anchor='w')
+        for texto,valor in [('Seleccionar participante existente','existente'),('Registrar nuevo participante','nuevo')]:
+            tk.Radiobutton(modo,text=texto,variable=tipo,value=valor,bg=C['bg'],fg=C['ink'],activebackground=C['bg'],selectcolor='white',command=lambda:refrescar_persona()).pack(anchor='w')
+        def refrescar_persona(_=None):
+            for f in (modo,contenedor):f.pack_forget()
+            for child in contenedor.winfo_children():child.destroy()
+            mapa.clear();persona.set('')
+            key=role_names[rol.get()]
+            if key=='administrador':
+                contenedor.pack(fill='x');l(contenedor,'Este perfil no requiere un registro personal.',10,fg=C['sub']).pack(anchor='w');return
+            if key=='participante':modo.pack(fill='x',pady=4)
+            contenedor.pack(fill='x')
+            if key=='participante' and tipo.get()=='nuevo':
+                for k in nuevos:
+                    d=SCHEMAS['participantes']['fields'][k]
+                    campo(contenedor,d['label']+(' *' if d['required'] else ' (opcional)'),nuevos[k])
+                l(contenedor,'Estado inicial: ACTIVO',9,fg=C['sub']).pack(anchor='w');return
+            tabla,pk=VINCULOS[key]
             try:
-                identidad=self._elegir_persona(rol)
-            except Exception as e:
-                self._error(e);return
-            if identidad is None: return
-        correo=simpledialog.askstring('Nuevo usuario','Correo electrónico:',parent=self)
-        if correo is None: return
-        clave=simpledialog.askstring('Nuevo usuario','Contraseña (mínimo 12 caracteres):',show='*',parent=self)
-        if clave is None: return
-        repetir=simpledialog.askstring('Nuevo usuario','Repite la contraseña:',show='*',parent=self)
-        if repetir != clave: messagebox.showwarning('Contraseña','Las contraseñas no coinciden.'); return
-        try:
-            crear_usuario(self.db,rol,correo,clave,identidad)
-            messagebox.showinfo('Usuario creado','Cuenta registrada correctamente en MariaDB.')
-        except Exception as e: self._error(e)
+                filas=self.db.consulta(f'SELECT p.* FROM `{tabla}` p LEFT JOIN usuarios u ON u.`{pk}`=p.`{pk}` WHERE u.id_usuario IS NULL ORDER BY p.nombres,p.apellido_paterno,p.`{pk}`')
+                labels=[label_row(tabla,r) for r in filas];reps=Counter(labels)
+                opciones=opciones_sin_ids((r[pk],label+(f" · CI {r['ci']}" if reps[label]>1 else '')) for r,label in zip(filas,labels))
+                mapa.update({texto:codigo for codigo,texto in opciones})
+            except Exception as e:self._error(e,parent=w)
+            campo(contenedor,'Persona vinculada *',persona,list(mapa))
+            if not mapa:l(contenedor,'No hay personas sin cuenta vinculada.',9,fg=C['red']).pack(anchor='w')
+        def cambiar_rol(_=None):
+            tipo.set('existente');refrescar_persona()
+        combo_rol.bind('<<ComboboxSelected>>',cambiar_rol)
+        campo(inner,'Correo electrónico *',correo)
+        campo(inner,'Contraseña (mínimo 12 caracteres) *',clave,show='*')
+        campo(inner,'Confirmar contraseña *',repetir,show='*')
+        campo(inner,'Observaciones (opcional, hasta 255 caracteres)',obs)
+        def guardar_cuenta():
+            try:
+                if clave.get()!=repetir.get():raise ValueError('Las contraseñas no coinciden.')
+                key=role_names[rol.get()];identidad=None;datos=None
+                if key=='participante' and tipo.get()=='nuevo':
+                    datos={k:v.get() for k,v in nuevos.items()};datos['estado']='ACTIVO'
+                elif key in VINCULOS:
+                    identidad=mapa.get(persona.get())
+                    if identidad is None:raise ValueError('Selecciona una persona de la lista.')
+                crear_usuario(self.db,key,correo.get(),clave.get(),identidad,obs.get(),datos)
+            except Exception as e:self._error(e,parent=w);return
+            w.destroy();messagebox.showinfo('Usuario creado','La cuenta y su vínculo se guardaron correctamente.',parent=self)
+        boton(foot,'Cancelar',w.destroy,quiet=True).pack(side='right',padx=5)
+        boton(foot,'Guardar y crear cuenta',guardar_cuenta,color='mint').pack(side='right',padx=5)
+        refrescar_persona()
 
     def _requiere_conexion(self):
         if self.rol!='administrador':
@@ -2459,6 +2713,9 @@ class CEMSEApp(tk.Tk):
         messagebox.showerror('CEMSE · Atención',msg,parent=parent or self)
 
     def salir(self):
+        if self.conectado and self.db.actor:
+            try:self.db.auditar('CERRAR_SESION','acceso',descripcion='Cierre del programa')
+            except Exception:messagebox.showwarning('Auditoría','No se pudo registrar el cierre de sesión.',parent=self)
         self.db.cerrar()
         self.destroy()
 
@@ -2466,7 +2723,7 @@ class CEMSEApp(tk.Tk):
 def crear_administrador_inicial():
     db = BaseDatos()
     try:
-        db.conectar(contrasena=environ.get('CEMSE_DB_PASSWORD',''))
+        db.conectar(contrasena=environ.get('CEMSE_DB_PASSWORD'))
         existente = db.uno("SELECT COUNT(*) AS n FROM usuarios u JOIN roles r ON r.id_rol=u.id_rol WHERE r.nombre='administrador'")
         if existente['n']:
             print('Ya existe una cuenta de administrador. No se modificó ningún usuario.')
