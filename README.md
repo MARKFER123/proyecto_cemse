@@ -144,7 +144,7 @@ Las fórmulas y su aplicación se encuentran detalladas en modelo_matematico.md.
 | Fernando Arias | Product Owner |
 | Matias Quispe | Scrum Master |
 | Anderson Arismendi | Desarrollador |
-
+| Mario Fanola | Desarrollador |
 ## Estado del proyecto
 
 Prototipo académico funcional en un entorno local, con integración de programación, base de datos, modelo matemático, seguridad, auditoría y control de versiones.
