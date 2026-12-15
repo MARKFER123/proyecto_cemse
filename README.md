@@ -1,166 +1,121 @@
-# Sistema de Gestión de Talleres y Asistencias - CEMSE
+# CEMSE_MVCexp — Sistema de Gestión de Inscripciones y Asistencias
 
-## Descripción del proyecto
+Proyecto Integrador I — Ingeniería de Sistemas e Innovación Digital  
+**Universidad Privada Franz Tamayo (UNIFRANZ) · Sede La Paz, Bolivia · Diciembre de 2026**
 
-El proyecto consiste en el desarrollo de un sistema de escritorio para el Centro de Multiservicios Educativos (CEMSE), orientado a mejorar la gestión de talleres, participantes, inscripciones y el control de asistencias.
+Aplicación de escritorio desarrollada en **Python 3, Tkinter y MariaDB** bajo arquitectura **Modelo–Vista–Controlador (MVC)** para gestionar inscripciones y verificar la asistencia y permanencia de participantes en talleres educativos.
 
-El sistema permite centralizar la información, facilitar el seguimiento de los participantes y conservar un historial de las operaciones realizadas.
-
-## Funcionalidades principales
-
-- Inicio de sesión mediante cuatro roles de acceso.
-- Gestión de instituciones, encargados y pasantes.
-- Registro de participantes.
-- Gestión de talleres y sesiones.
-- Control de inscripciones y cupos referenciales.
-- Registro y validación de asistencias.
-- Creación de usuarios mediante listas desplegables.
-- Registro de nuevos participantes desde la creación de cuentas.
-- Cancelación y reactivación de talleres mediante eliminación lógica.
-- Identificación de talleres cancelados mediante filas de color rojo.
-- Auditoría de las actividades del sistema.
-- Búsqueda y filtrado de información.
-- Generación de reportes y gráficas estadísticas.
-- Exportación de reportes en formato CSV.
-
-## Tecnologías utilizadas
-
-| Tecnología | Aplicación |
-|---|---|
-| Python | Lógica de programación. |
-| Tkinter | Desarrollo de la interfaz gráfica. |
-| MariaDB | Almacenamiento de información. |
-| XAMPP | Entorno local de base de datos. |
-| PyMySQL | Conexión entre Python y MariaDB. |
-| MySQL Workbench | Diseño del modelo entidad-relación. |
-| phpMyAdmin | Administración de la base de datos. |
-| Visual Studio Code | Desarrollo del código fuente. |
-| GitHub | Control de versiones y documentación. |
-
-## Base de datos
-
-La base de datos cemse_asistencias_prototipo está compuesta por once tablas:
-
-- Instituciones.
-- Encargados.
-- Pasantes.
-- Participantes.
-- Talleres.
-- Sesiones.
-- Inscripciones.
-- Asistencias.
-- Roles.
-- Usuarios.
-- Auditoría.
-
-La estructura utiliza claves primarias, claves foráneas, restricciones UNIQUE, campos obligatorios, atributos AUTO_INCREMENT y fechas automáticas de creación y actualización, según corresponda.
-
-El modelo entidad-relación se encuentra disponible en formato editable de MySQL Workbench.
-
-## Seguridad
-
-El sistema utiliza autenticación mediante correo electrónico, contraseña y rol.
-
-Las contraseñas se protegen mediante PBKDF2-SHA256 con una sal aleatoria y 600000 iteraciones.
-
-La conexión con MariaDB se realiza mediante el usuario cemse_app, con permisos específicos sobre las tablas, aplicando el principio de mínimo privilegio.
-
-La contraseña de conexión se configura mediante la variable de entorno CEMSE_DB_PASSWORD, evitando almacenar credenciales directamente en el código fuente.
-
-El módulo de auditoría permite conservar un historial de las principales operaciones realizadas por los usuarios.
-
-Los registros de auditoría no pueden editarse ni eliminarse mediante las funcionalidades del prototipo.
-
-Por motivos de privacidad y seguridad, el repositorio no debe contener contraseñas reales, credenciales de conexión, respaldos con datos personales ni información confidencial.
-
-## Estructura del repositorio
-
-| Archivo | Descripción |
-|---|---|
-| cemse_prototipo.py | Código fuente del sistema. |
-| estructura.sql | Estructura de las once tablas de la base de datos. |
-| consultas.sql | Consultas SQL del sistema. |
-| roles.sql | Configuración de los roles de acceso. |
-| permisos.sql | Configuración de usuarios y permisos de MariaDB. |
-| modelo_cemse.mwb | Modelo entidad-relación de MySQL Workbench. |
-| requirements.txt | Dependencias del programa. |
-| documentacion_tecnica.md | Documentación técnica del sistema. |
-| modelo_matematico.md | Fórmulas y cálculos del sistema. |
-| capturas/ | Evidencias del funcionamiento del prototipo. |
-| .gitignore | Exclusión de archivos temporales y confidenciales. |
-
-## Instalación y ejecución
-
-**1. Preparación de la base de datos**
-
-- Instalar Python y XAMPP.
-- Iniciar los servicios Apache y MySQL desde XAMPP.
-- Acceder a phpMyAdmin.
-- Importar estructura.sql en una instalación nueva.
-- Ejecutar roles.sql para registrar los cuatro roles del sistema.
-- Configurar una contraseña segura en una copia local de permisos.sql.
-- Ejecutar dicha copia como administrador de MariaDB para crear el usuario cemse_app y asignar los permisos correspondientes.
-
-No se debe subir a GitHub la copia de permisos.sql que contenga la contraseña real.
-
-**2. Instalación de dependencias**
-
-    py -m pip install -r requirements.txt
-
-**3. Configuración de la contraseña de MariaDB en PowerShell**
-
-    $env:CEMSE_DB_PASSWORD = [System.Net.NetworkCredential]::new('', (Read-Host 'Contraseña de MariaDB' -AsSecureString)).Password
-
-Introducir la contraseña configurada para el usuario cemse_app.
-
-**4. Creación del administrador inicial, si todavía no existe**
-
-    py cemse_prototipo.py --crear-admin
-
-**5. Ejecución del sistema desde la misma terminal**
-
-    py cemse_prototipo.py
-
-Los comandos deben ejecutarse desde la carpeta del proyecto, manteniendo activo el servicio MySQL de XAMPP.
-
-## Modelo matemático
-
-El sistema incorpora expresiones matemáticas para calcular:
-
-- Cantidad de participantes inscritos.
-- Cupos disponibles.
-- Exceso de participantes respecto a la capacidad referencial.
-- Asistencias previstas.
-- Asistencias registradas y sin registrar.
-- Porcentajes de asistencia.
-- Representaciones gráficas circulares y de barras.
-
-Las fórmulas y su aplicación se encuentran detalladas en modelo_matematico.md.
-
-## Integrantes del proyecto
-
-| Integrante | Rol |
-|---|---|
-| Fernando Arias | Product Owner |
-| Matias Quispe | Scrum Master |
-| Anderson Arismendi | Desarrollador |
-| Mario Fanola | Desarrollador |
-## Estado del proyecto
-
-Prototipo académico funcional en un entorno local, con integración de programación, base de datos, modelo matemático, seguridad, auditoría y control de versiones.
-
-El sistema requiere pruebas adicionales antes de una implementación en un entorno de producción.
-
-## Evidencias
-
-Las capturas del funcionamiento del sistema se encuentran en la carpeta capturas.
-
-Estas incluyen evidencias de la interfaz gráfica, perfiles de acceso, gestión de talleres, control de asistencias, reportes, creación de usuarios, auditoría, conexión con MariaDB y modelo entidad-relación.
+> **Alcance académico:** El **Centro de Multiservicios Educativos (CEMSE) – Sede La Paz** (visitado presencialmente en noviembre de 2026) constituye la organización de referencia académica del caso de estudio. El software ha sido validado en entorno local utilizando exclusivamente datos ficticios de demostración y aún no opera de forma oficial en la institución.
 
 ---
 
-Proyecto Integrador - Hito 4
+## Equipo del proyecto
 
-CEMSE - Centro de Multiservicios Educativos
+| Integrante | Rol Scrum | Responsabilidad principal |
+| :--- | :--- | :--- |
+| **Fernando Luis Ángel Arias Cayujra** | Product Owner | Priorización del backlog, requisitos, validación de historias de usuario y revisión de entregables. |
+| **Matias Brayam Quispe Flores** | Scrum Master | Facilitación Scrum, seguimiento de sprints, apoyo documental y organización del repositorio. |
+| **Anderson Luis Arismendi Choque** | Desarrollador | Implementación de módulos MVC, conexión MariaDB, validaciones, seguridad y pruebas técnicas. |
+| **Mario Alejandro Fanola Rodriguez** | Desarrollador | Apoyo en formularios, talleres, sesiones, inscripciones, gráficas y pruebas funcionales. |
 
-La Paz - Bolivia, 2026.
+- **Mentora:** Ing. Génesis Danae Selaya Ticona
+- **Esfuerzo académico estimado:** 132 horas globales (3 sprints planificados + fase de consolidación MVC; 9 historias de usuario y 22 tareas).
+
+---
+
+## Integración de las cinco materias
+
+### 1. Programación — Arquitectura MVC (`CEMSE_MVCexp`)
+- Refactorizada en **26 archivos Python**: `main.py` (1), `modelo/` (10), `controlador/` (6), `vista/` (8) y `tests/test_mvc.py` (1 con **21 pruebas unitarias automatizadas**).
+- **Acceso unificado por correo** con detección automática de rol para **4 perfiles**: Administrador, Encargado del taller, Pasante y Participante.
+- Módulos completos de instituciones (galería de 30 logos), encargados, pasantes, participantes, talleres con cupo referencial y cancelación/reactivación, sesiones (presencial, virtual e híbrida), inscripciones agrupadas sin duplicidades, control de entrada/salida, **4 gráficas interactivas en Canvas** y exportación nativa a **Excel (`.xlsx`) y CSV**.
+
+### 2. Bases de Datos — Modelo relacional en MariaDB
+- Implementada en **MariaDB 10.11.16 (XAMPP)** y diseñada en **MySQL Workbench**.
+- **11 tablas** organizadas en 4 bloques funcionales, **100 atributos**, 11 claves primarias `AUTO_INCREMENT`, **13 claves foráneas (FK)** y **11 restricciones `UNIQUE`** (evitan CI repetidos, inscripciones duplicadas y doble registro por sesión).
+- Seguridad y trazabilidad: consultas parametrizadas (`%s`) con `PyMySQL`, transacciones `commit`/`rollback`, cuenta de permisos limitados `cemse_app`, contraseñas cifradas con **PBKDF2-SHA256** (600.000 iteraciones y sal aleatoria) y tabla `auditoria` de solo lectura (**281 eventos reales de prueba**).
+
+### 3. Matemáticas — Variables y funciones lineales
+- Modelo de **10 fórmulas** aplicado sobre una muestra simulada de **62 registros** (5 talleres y 7 sesiones de 120 minutos; 55 marcas válidas de entrada y salida).
+- Función lineal de permanencia porcentual para sesiones de $D = 120\text{ min}$:
+  $$c(T) = \frac{5}{6}T \quad (m = 0{,}8333\text{ \%/min},\; b = 0\text{ \%})$$
+- Resultados sobre la muestra simulada: **114,91 minutos** de permanencia ponderada (**95,76 %**), 43 presentes (69,35 %), 12 observados (19,35 %) y 7 ausentes (11,29 %). Ver detalle completo en [`modelo_matematico.md`](modelo_matematico.md).
+
+### 4. Emprendimiento e Innovación — Viabilidad económica (4 integrantes)
+- **Inversión inicial:** Bs 180 (materiales Bs 80 + capacitación inicial Bs 100; equipos propios y software libre Bs 0).
+- **Costos y gastos operativos del piloto (4 integrantes):** Bs 780 (mantenimiento/respaldo Bs 100, internet Bs 200, electricidad Bs 80, transporte Bs 400).
+- **Presupuesto base:** Bs 960 + **Reserva para imprevistos (10 %):** Bs 78 = **Costo total con reserva: Bs 1.038**.
+- **Financiamiento identificado:** Bs 1.100 (4 × Bs 250 aporte referencial del equipo + Bs 100 apoyo en materiales) → **Saldo favorable: +Bs 62** (déficit Bs 0).
+- **Retorno operativo y sostenibilidad:** ahorro estimado de 20 min/sesión (Bs 5,00/sesión; Bs 100 en 20 sesiones piloto) y costo recurrente post-piloto de **Bs 180/mes** (**Bs 9,00 por sesión**).
+- **Dictamen:** El proyecto **es técnica, económica y operativamente viable y necesario** para una prueba piloto controlada en la sede La Paz del CEMSE.
+
+### 5. Ética y Sostenibilidad — Cinco ODS vinculados
+- **ODS 3 (Salud y bienestar):** seguimiento de talleres de psicología y bienestar emocional.
+- **ODS 4 (Educación de calidad):** trazabilidad de inscripciones, asistencia validada y permanencia.
+- **ODS 5 (Igualdad de género):** registro uniforme e incluyente sin distinción.
+- **ODS 8 (Trabajo decente y crecimiento económico):** apoyo a talleres técnicos, digitales y de emprendimiento.
+- **ODS 9 (Industria, innovación e infraestructura):** digitalización en arquitectura MVC, MariaDB y exportación Excel.
+- **Dimensión ética:** protección de datos personales (incluidos niñas, niños y adolescentes) bajo autorización institucional previa, uso de datos ficticios en demostraciones, uso prudente de recursos y auditoría inalterable.
+
+---
+
+## Estructura del repositorio
+
+```text
+proyecto_cemse/
+├── main.py                         # Punto de entrada y utilidades CLI (--crear-admin, --recuperar-admin)
+├── modelo/                         # 10 módulos: conexión, CRUD, validaciones, PBKDF2, estadísticas y Excel .xlsx
+├── controlador/                    # 6 módulos: CEMSEApp, sesión, registros, asistencias y reportes
+├── vista/                          # 8 módulos: portada, acceso unificado, paneles por rol, diálogos y 4 gráficas
+├── tests/
+│   └── test_mvc.py                 # 21 pruebas unitarias automatizadas
+├── assets/                         # Logotipos institucionales del CEMSE y 30 instituciones aliadas
+├── capturas/                       # Capturas actuales de CEMSE_MVCexp, diagrama Workbench y arquitectura MVC
+├── estructuraCEMSE.sql             # Script SQL de la base de datos MariaDB (11 tablas, 100 atributos)
+├── cemse_asistencias_prototipo.mwb # Modelo entidad–relación en MySQL Workbench
+├── consultas.sql                   # Consultas SQL de verificación y reportes
+├── permisos.sql                    # Permisos limitados de la cuenta cemse_app
+├── roles.sql                       # Definición de los 4 roles del sistema
+├── requirements.txt                # Dependencias Python (PyMySQL)
+├── documentacion_tecnica.md        # Especificación técnica, MVC, seguridad y matriz de pruebas
+├── modelo_matematico.md            # 10 fórmulas matemáticas y 7 ecuaciones de viabilidad económica
+└── Informe_final_CEMSE.pdf         # Informe final en formato APA 6.ª edición
+```
+
+---
+
+## Instalación y ejecución local (Windows 11)
+
+1. **Iniciar MariaDB** desde el panel de control de **XAMPP** (`127.0.0.1:3306`) e importar `estructuraCEMSE.sql` desde **phpMyAdmin**.
+2. **Instalar dependencias de Python 3:**
+   ```powershell
+   pip install -r requirements.txt
+   ```
+3. **Configurar la contraseña de base de datos (opcional, si se usa variable de entorno):**
+   ```powershell
+   $env:CEMSE_DB_PASSWORD="tu_password_local"
+   ```
+4. **Ejecutar la aplicación:**
+   ```powershell
+   py main.py
+   ```
+5. **Ejecutar las 21 pruebas unitarias:**
+   ```powershell
+   py -m unittest -v tests/test_mvc.py
+   ```
+
+---
+
+## Capturas principales
+
+| Portal de acceso unificado | Panel general de administración |
+| :---: | :---: |
+| ![Acceso unificado](capturas/02_acceso_unificado.png) | ![Panel general](capturas/03_panel_administrador.png) |
+
+| Control de asistencia y permanencia | Reportes y fórmulas en vivo |
+| :---: | :---: |
+| ![Control de asistencia](capturas/10_control_asistencia.png) | ![Reportes](capturas/11_reportes_estadisticas.png) |
+
+| Diagrama entidad–relación (MySQL Workbench) | Arquitectura MVC |
+| :---: | :---: |
+| ![Diagrama ER](capturas/12_diagrama_er_workbench.png) | ![Arquitectura MVC](capturas/13_arquitectura_mvc.png) |
