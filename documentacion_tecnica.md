@@ -1,111 +1,81 @@
-# Documentación técnica - CEMSE
+# Documentación Técnica — CEMSE_MVCexp
 
-**1. Arquitectura del sistema**
+**Proyecto Integrador I · Universidad Privada Franz Tamayo (UNIFRANZ) · Sede La Paz, Bolivia**  
+**Caso de referencia académica:** Centro de Multiservicios Educativos (CEMSE) – Sede La Paz  
+**Equipo:** Fernando Luis Ángel Arias Cayujra, Anderson Luis Arismendi Choque, Mario Alejandro Fanola Rodriguez y Matias Brayam Quispe Flores
 
-El sistema está organizado en tres componentes: interfaz gráfica, lógica de programación y base de datos, integrados en el archivo cemse_prototipo.py.
+---
 
-**2. Interfaz gráfica**
+## 1. Stack tecnológico
 
-Desarrollada con Tkinter, cuenta con una pantalla de bienvenida, inicio de sesión, formularios, listas desplegables, buscadores, tablas de información y gráficas.
+| Herramienta | Función en el proyecto |
+| :--- | :--- |
+| **Python 3** | Lenguaje principal; implementa la arquitectura MVC en 26 archivos `.py`. |
+| **Tkinter y ttk** | Interfaz gráfica de escritorio, navegación lateral por rol, diálogos y 4 gráficas interactivas en `Canvas`. |
+| **MariaDB 10.11.16 (XAMPP)** | Motor relacional local (`127.0.0.1:3306`) que aloja las 11 tablas, claves foráneas, restricciones `UNIQUE` y auditoría. |
+| **PyMySQL** | Conector oficial para consultas parametrizadas (`%s`), `DictCursor` y transacciones `commit`/`rollback`. |
+| **MySQL Workbench** | Modelado visual del esquema entidad–relación de 11 tablas (`cemse_asistencias_prototipo.mwb`). |
+| **phpMyAdmin** | Administración local, consultas de verificación y exportación de respaldos SQL. |
+| **Bibliotecas estándar Python** | `hashlib` y `secrets` (`PBKDF2-SHA256`), `datetime`, `re`, `csv`, `zipfile`/`zlib` (exportación nativa `.xlsx` e imágenes), `collections.Counter` y `unittest`. |
 
-**3. Estructura del código**
+---
 
-- BaseDatos: conexión y gestión de información en MariaDB.
-- CEMSEApp: gestión de la interfaz gráfica.
-- validar_campo(): validación de datos ingresados.
-- validar_registro(): comprobación de las reglas de los formularios.
-- validar_relaciones(): comprobación de registros relacionados.
-- autenticar(): verificación de las credenciales.
-- crear_usuario(): creación de cuentas y registro de nuevos participantes.
-- registros_talleres(): cálculo de cupos referenciales.
-- auditar(): registro de actividades del sistema.
-- historial_auditoria(): consulta del historial de actividades.
-- transaccion(): almacenamiento conjunto de operaciones relacionadas.
-- informe(): obtención de información para los reportes.
+## 2. Arquitectura Modelo–Vista–Controlador (MVC — 26 archivos Python)
 
-**4. Base de datos**
+La aplicación separa la interfaz de la lógica y del acceso a datos: ningún archivo de `vista/` ejecuta consultas SQL directamente.
 
-Se utiliza MariaDB mediante XAMPP. La base de datos está compuesta por once tablas relacionadas mediante claves primarias y foráneas.
+| Capa / Paquete | Archivos (Total: 26) | Responsabilidad |
+| :--- | :--- | :--- |
+| **Entrada (raíz)** | `main.py` (1) | Inicia `CEMSEApp` y provee comandos CLI (`--crear-admin`, `--recuperar-admin`). |
+| **Modelo (`modelo/`)** | `__init__.py`, `catalogo.py`, `conexion.py`, `base_datos.py`, `validaciones.py`, `seguridad.py`, `estadisticas.py`, `exportar_excel.py`, `imagenes.py`, `utilidades.py` (10) | Esquemas, conexión y transacciones MariaDB, validación de campos y relaciones, cifrado `PBKDF2-SHA256`, cálculo de indicadores y exportación nativa a Excel (`.xlsx`) y CSV. |
+| **Controlador (`controlador/`)** | `__init__.py`, `aplicacion.py`, `sesion.py`, `registros.py`, `asistencias.py`, `reportes.py` (6) | Ensamblaje de la aplicación, autenticación unificada, recuperación de contraseña, control CRUD, registro de entrada/salida y emisión de reportes. |
+| **Vista (`vista/`)** | `__init__.py`, `recursos.py`, `componentes.py`, `acceso.py`, `panel.py`, `modulos.py`, `dialogos.py`, `graficas.py` (8) | Portada pública institucional, acceso unificado, menú lateral por rol, vistas maestro–detalle, diálogos modales y 4 gráficas interactivas en `Canvas`. |
+| **Pruebas (`tests/`)** | `test_mvc.py` (1) | Suite de 21 pruebas unitarias automatizadas sobre estructura MVC, validaciones, seguridad, estadísticas y exportación `.xlsx`. |
 
-La estructura incorpora restricciones UNIQUE, campos obligatorios, atributos AUTO_INCREMENT y fechas automáticas de creación y actualización, según corresponda.
+---
 
-La conexión con Python se realiza mediante PyMySQL y consultas SQL parametrizadas. El modelo entidad-relación está diseñado en MySQL Workbench.
+## 3. Modelo relacional de base de datos (11 tablas · 100 atributos)
 
-**5. Validaciones**
+### Bloques funcionales
+1. **Instituciones y personas:** `instituciones` (7), `encargados` (10), `pasantes` (12), `participantes` (9).
+2. **Organización formativa:** `talleres` (10), `sesiones` (12).
+3. **Seguimiento académico:** `inscripciones` (6), `asistencias` (9).
+4. **Seguridad y trazabilidad:** `roles` (4), `usuarios` (11), `auditoria` (10).
 
-El programa verifica los campos obligatorios, nombres, carnets, teléfonos, correos, contraseñas, fechas y horarios.
+### Resumen de integridad en `estructuraCEMSE.sql`
+- **Claves primarias (PK):** 11 (`AUTO_INCREMENT`).
+- **Claves foráneas (FK):** 13 relaciones con integridad referencial (`ON UPDATE CASCADE`; en `auditoria.id_usuario` se usa `ON DELETE SET NULL` para conservar el historial).
+- **Restricciones `UNIQUE`:** 11 índices únicos, incluyendo `ci_UNIQUE` en `encargados`, `pasantes` y `participantes`, `nombre_UNIQUE` en `instituciones`, `correo` y vínculos personales en `usuarios`, `uq_inscripcion_participante_taller` y `uq_asistencia_inscripcion_sesion`.
+- **Volcado local de demostración (datos ficticios):** 30 instituciones aliadas, 10 encargados, 20 pasantes, 51 participantes, 10 talleres, 20 sesiones, 77 inscripciones, 62 registros de asistencia, 4 roles, 82 usuarios y 281 eventos reales en `auditoria`.
 
-También comprueba la relación entre inscripciones, talleres, sesiones y asistencias, evitando registros duplicados.
+---
 
-**6. Gestión de usuarios**
+## 4. Perfiles de usuario y permisos
 
-El administrador puede crear cuentas mediante listas desplegables, seleccionar personas registradas o incorporar nuevos participantes directamente desde el formulario de creación de usuarios.
+| Perfil | Módulos habilitados |
+| :--- | :--- |
+| **Administrador** | Inicio, Instituciones, Encargados, Pasantes, Participantes, Talleres, Sesiones, Inscripciones, Asistencias, Control de asistencia, Reportes, Auditoría y Configuración (`RF-01` a `RF-12`). |
+| **Encargado del taller** | Inicio, Mis talleres, Sesiones del taller, Participantes inscritos, Pasantes asignados, Control de asistencia, Reportes de mis talleres y Mi perfil. |
+| **Pasante** | Inicio, Mis sesiones, Participantes de sesión, Control de asistencia (entrada, salida, observado y corrección; no puede marcar `AUSENTE` ni eliminar registros) y Mi perfil. |
+| **Participante** | Inicio, Mis talleres, Mis inscripciones, Horarios y sesiones, Mis asistencias y Mi perfil (consulta y foto propia). |
 
-Las cuentas pueden incluir observaciones opcionales. Se utilizan transacciones para mantener la integridad de los registros relacionados.
+---
 
-**7. Eliminación lógica de talleres**
+## 5. Validaciones, seguridad y auditoría
 
-Los talleres cancelados permanecen almacenados en la base de datos y se identifican mediante una fila de color rojo en la interfaz.
+1. **Validación de campos (`modelo/validaciones.py`):** nombres sin dígitos, formato de CI alfanumérico normalizado a mayúsculas, correo electrónico válido, teléfono de 6–20 caracteres, fechas `AAAA-MM-DD` (`fecha_fin >= fecha_inicio`), horarios `HH:MM` (`hora_fin > hora_inicio`), modalidad condicional (`PRESENCIAL` exige lugar, `VIRTUAL` exige `https://`, `HIBRIDA` exige ambos) y validación de imágenes `.png`/`.jpg`/`.jpeg`.
+2. **Reglas de negocio (`modelo/base_datos.py`):** correspondencia de taller entre inscripción y sesión, prohibición de salida sin entrada previa o salida anterior a entrada, `PRESENTE` exige entrada y salida, `AUSENTE` impide marcas temporales, cupo máximo referencial sin bloqueo forzoso y preservación histórica al cancelar/reactivar talleres.
+3. **Persistencia y seguridad (`modelo/conexion.py` y `modelo/seguridad.py`):**
+   - Consultas SQL parametrizadas (`%s`) y transacciones atómicas (`commit`/`rollback`).
+   - Contraseñas cifradas con **PBKDF2-SHA256** (600.000 iteraciones y sal aleatoria).
+   - Credenciales separadas mediante la variable de entorno `CEMSE_DB_PASSWORD`.
+   - Cuenta SQL `cemse_app` con permisos mínimos (`SELECT, INSERT` únicamente sobre `auditoria`; sin `DELETE` en `talleres`, `usuarios`, `roles` ni `auditoria`).
+   - Registro automático de operaciones exitosas y fallidas en `auditoria` (consulta en modo solo lectura).
 
-Este procedimiento conserva las inscripciones y asistencias relacionadas, permitiendo también la reactivación del taller.
+---
 
-**8. Control de cupos**
+## 6. Verificación y pruebas
 
-Los cupos máximos se utilizan como valores referenciales. El sistema permite superar la capacidad establecida, mostrando la cantidad de inscritos y el exceso de participantes sin bloquear la inscripción por cupo.
-
-**9. Auditoría**
-
-El sistema cuenta con un apartado de auditoría exclusivo del administrador, donde se registran los accesos, intentos fallidos y principales operaciones realizadas por los usuarios.
-
-Cada registro contiene información sobre el usuario, rol, acción, módulo, descripción, resultado, fecha y hora.
-
-El historial no puede editarse ni eliminarse desde el prototipo.
-
-**10. Seguridad**
-
-El sistema cuenta con cuatro roles de acceso, autenticación mediante correo y contraseña y protección de contraseñas mediante PBKDF2-SHA256 con 600000 iteraciones.
-
-La conexión con MariaDB utiliza el usuario cemse_app, con permisos limitados según las operaciones necesarias en cada tabla.
-
-La contraseña de conexión se configura mediante la variable de entorno CEMSE_DB_PASSWORD, evitando almacenarla directamente en el código fuente.
-
-Los identificadores internos permanecen en la base de datos, pero se ocultan en los formularios y listados habituales de la interfaz.
-
-**11. Instalación y ejecución**
-
-- Instalar Python y XAMPP.
-- Iniciar el servicio MySQL.
-- Importar estructura.sql en una base de datos nueva.
-- Ejecutar roles.sql.
-- Crear el usuario cemse_app y asignar los permisos correspondientes.
-- Instalar las dependencias del programa.
-
-Instalación de dependencias:
-
-    py -m pip install -r requirements.txt
-
-Configuración de la contraseña de MariaDB en PowerShell:
-
-    $env:CEMSE_DB_PASSWORD = [System.Net.NetworkCredential]::new('', (Read-Host 'Contraseña de MariaDB' -AsSecureString)).Password
-
-Creación del primer administrador, si todavía no existe:
-
-    py cemse_prototipo.py --crear-admin
-
-Ejecución del programa desde la misma terminal:
-
-    py cemse_prototipo.py
-
-**12. Control de versiones**
-
-El proyecto utiliza GitHub para almacenar el código fuente, la estructura de la base de datos, las consultas SQL, la documentación y las evidencias del funcionamiento del prototipo.
-
-Los commits permiten mantener un historial del desarrollo del sistema.
-
-**13. Mejoras pendientes**
-
-Implementar respaldos automáticos, ampliar los reportes estadísticos y realizar pruebas adicionales de seguridad antes de una futura implementación en red.
-
-Proyecto Integrador - Hito 4
-
-La Paz - Bolivia 2026.
+- **Pruebas automatizadas:** `py -m unittest -v tests/test_mvc.py` ejecuta **21 pruebas unitarias** sobre arquitectura MVC, validaciones de negocio, hash `PBKDF2-SHA256`, cálculos estadísticos y exportación `.xlsx`.
+- **Evidencia de pruebas locales en MariaDB:** 281 eventos registrados en `auditoria`, incluyendo 90 inicios de sesión exitosos, 70 rechazos de credenciales inválidas, 5 recuperaciones de contraseña, 5 cancelaciones y 5 reactivaciones de talleres, 4 exportaciones auditadas y validación de rechazos de salida sin entrada.
+- **Pendientes antes de un piloto institucional:** autorización formal del CEMSE, pruebas de restauración de respaldo y cortes de servicio en un equipo externo al de desarrollo, verificación integral de permisos SQL de `cemse_app` en instalación limpia y capacitación breve del personal.
